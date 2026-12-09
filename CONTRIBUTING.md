@@ -53,6 +53,11 @@ to change the version, edit `package.json` there and run `npm install
 --package-lock-only --ignore-scripts` in that folder. The `overrides` entry there
 lifts mermaid-cli's own KaTeX to the patched version mermaid already uses; drop it
 once mermaid-cli asks for that version itself.
+The TypeScript tool-check helper (`typescript/toolcheck/`) has an `overrides` entry
+too: it lifts the minimatch that `@typescript-eslint/typescript-estree` uses (a
+development tool only; the published package depends on `@noble/post-quantum`
+alone) to a patched version. Drop it once typescript-eslint asks for a patched
+minimatch itself.
 Every file that can hold a comment opens with the copyright header: `Copyright 2026 Insomniac-VibeLabs`,
 `Author: Stephan Busch`, `SPDX-License-Identifier: Apache-2.0`, as `#` lines (after a shebang) or, in
 Markdown, an HTML comment so the page renders unchanged. A new file gets it too; `tests/test_file_headers.py`
