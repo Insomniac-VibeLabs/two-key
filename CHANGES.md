@@ -205,6 +205,7 @@ SPDX-License-Identifier: Apache-2.0
 - [The walkthrough for 0.9.1, and two fixes it found — 2026-11-10](#the-walkthrough-for-091-and-two-fixes-it-found--2026-11-10)
 - [Release v0.9.1: ledger rollover, the TypeScript helper — 2026-11-10](#release-v091-ledger-rollover-the-typescript-helper--2026-11-10)
 - [Security updates for build and test tools — 2026-12-09](#security-updates-for-build-and-test-tools--2026-12-09)
+- [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5918,3 +5919,16 @@ the coverage check. Every finding was in a tool used to build, test or draw the 
 - `uv.lock`: opentelemetry-api 1.45.1 to 1.46.1 (CVE-2026-126360), which comes in through the `mcp` extra.
   This is what #42 proposed for `main`.
 
+## More security updates for build and test tools — 2026-12-23
+
+Fifteen Dependabot alerts were open on `main`. Eleven of them are already fixed by the 2026-12-09 updates above,
+which are on `working` and close on `main` when it merges. The other four are new advisories, again only in
+tools used to build, test, publish or draw the docs. Nothing in Two-Key's own code changed.
+
+- `.github/requirements/publish.txt` (the PyPI publish job): docutils 0.23 to 0.23.2, which `twine` uses to
+  check the README. 0.23.1 fixed a TeX injection in the LaTeX writer and a cross-site scripting hole in image
+  handling (GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735). Only this one line of the hashed file changed.
+- `.github/diagrams` (the diagram drawing tool): es-toolkit 1.52.0 to 1.54.0 (high, GHSA-mc5p-3gj7-h877, code
+  injection through `compat` `template`), which mermaid uses. All 28 diagrams still draw.
+- `typescript/toolcheck` (development tools only): hono 4.13.17 to 4.13.28 (low, GHSA-fchq-xxfc-3c5m, an AWS
+  Lambda adapter issue), which the MCP SDK used by the tests brings in. Lint and the 36 tests pass.
