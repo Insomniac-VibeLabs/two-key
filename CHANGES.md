@@ -204,6 +204,8 @@ SPDX-License-Identifier: Apache-2.0
 - [GrokBot run 14 fixes — 2026-11-10](#grokbot-run-14-fixes--2026-11-10)
 - [The walkthrough for 0.9.1, and two fixes it found — 2026-11-10](#the-walkthrough-for-091-and-two-fixes-it-found--2026-11-10)
 - [Release v0.9.1: ledger rollover, the TypeScript helper — 2026-11-10](#release-v091-ledger-rollover-the-typescript-helper--2026-11-10)
+- [Security updates for build and test tools — 2026-12-09](#security-updates-for-build-and-test-tools--2026-12-09)
+- [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5900,3 +5902,33 @@ on `main` after the merge. The sections from "0.9.1 in development" on are the d
   owner-only.
 - **No way back to 0.9.0** once 0.9.1 has written to a ledger: back up first (UPGRADING). Constitutions and keys
   load unchanged; nothing is re-signed. The walkthrough (docs/GUI_WALKTHROUGH.md) is redone on 0.9.1. 1,659 tests.
+
+## Security updates for build and test tools — 2026-12-09
+
+Dependabot's security update jobs on `main` had been failing since 2026-12-01, and its pull request #42 failed
+the coverage check. Every finding was in a tool used to build, test or draw the docs, not in anything
+`pip install two-key` or the npm package installs. Nothing in Two-Key's own code changed.
+
+- `.github/diagrams` (the diagram drawing tool): DOMPurify 3.4.17 to 3.5.1 (two high-severity
+  `SAFE_FOR_TEMPLATES` bypasses) and ws 8.22.0 to 8.23.2 (high, memory exhaustion). GitHub refused the pull
+  request Dependabot tried to open, so the update is made here. All 28 diagrams still draw.
+- `typescript/toolcheck` (development tools only): minimatch 11.0.5 to 11.0.12 (high, three advisories) and
+  cross-spawn 7.0.6 to 7.1.2 (critical, Windows command injection, used by ESLint). The minimatch version is
+  set by our own `overrides` entry in `package.json`, which is why Dependabot could not move it; CONTRIBUTING
+  now says what that entry is for. Lint and the 36 tests pass.
+- `uv.lock`: opentelemetry-api 1.45.1 to 1.46.1 (CVE-2026-126360), which comes in through the `mcp` extra.
+  This is what #42 proposed for `main`.
+
+## More security updates for build and test tools — 2026-12-23
+
+Fifteen Dependabot alerts were open on `main`. Eleven of them are already fixed by the 2026-12-09 updates above,
+which are on `working` and close on `main` when it merges. The other four are new advisories, again only in
+tools used to build, test, publish or draw the docs. Nothing in Two-Key's own code changed.
+
+- `.github/requirements/publish.txt` (the PyPI publish job): docutils 0.23 to 0.23.2, which `twine` uses to
+  check the README. 0.23.1 fixed a TeX injection in the LaTeX writer and a cross-site scripting hole in image
+  handling (GHSA-c3cf-rq9c-2hg9, GHSA-v94f-35v7-v735). Only this one line of the hashed file changed.
+- `.github/diagrams` (the diagram drawing tool): es-toolkit 1.52.0 to 1.54.0 (high, GHSA-mc5p-3gj7-h877, code
+  injection through `compat` `template`), which mermaid uses. All 28 diagrams still draw.
+- `typescript/toolcheck` (development tools only): hono 4.13.17 to 4.13.28 (low, GHSA-fchq-xxfc-3c5m, an AWS
+  Lambda adapter issue), which the MCP SDK used by the tests brings in. Lint and the 36 tests pass.
