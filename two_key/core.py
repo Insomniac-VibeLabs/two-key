@@ -21,7 +21,7 @@ import os
 import sys
 import threading
 import time
-from dataclasses import dataclass, asdict, replace
+from dataclasses import dataclass, asdict, field, replace
 from typing import Any, Mapping
 
 from .action import Action, ActionValidationError, normalize_action
@@ -257,6 +257,48 @@ def check_constitution_order(ledger, constitution: Constitution) -> str | None:
     return last_digest
 
 
+@dataclass
+class _Call:
+    """One authorize call's state between its steps (``TwoKey._authorize``)."""
+    origin: str
+    agent: dict | None
+    claim: Any = None
+    normalized: Any = None
+    arguments: Any = None
+    frozen_digest: str | None = None
+    proposal: Any = None
+    facts: Any = None
+    facts_error: str | None = None
+    spec: Any = None
+    form: dict | None = None
+    claimed_data_class: Any = None
+    deny_reason: str | None = None
+    scanned: Any = None                        # the scan Outcome, when the tool's files were scanned
+    scanner_change: Any = None                 # (kind, body) when the scanner's identity changed
+    tool_args_digest: str | None = None        # a checked tool's token binds what the tool receives (#28)
+    # What the judge history and the decision's subject may show of this call (history.py): signed values only.
+    shown: list = field(default_factory=list)
+    amount_seen: float | None = None
+
+
+class _BoundedWriter:
+    """Appends bounded entries, and remembers whether any had its body omitted."""
+
+    def __init__(self, ledger):
+        self.ledger = ledger
+        self.body_omitted = False
+
+    def __call__(self, kind: str, body: dict):
+        entry = self.ledger.append_bounded(kind, body)
+        if entry.body.get("body_omitted"):
+            self.body_omitted = True
+        return entry
+
+
+def _skipped_path_b(reason: str) -> dict:
+    return {"passed": False, "reason": reason, "yes": 0, "no": 0, "abstain": 0, "skipped": True, "ballots": []}
+
+
 class TwoKey:
     def __init__(self, ledger, public_key, constitution: Constitution, judges: list, *,
                  private_key=None, quorum: QuorumPolicy | None = None, ttl_seconds: int = 120,
@@ -280,49 +322,21 @@ class TwoKey:
             agents=constitution.document["signed"].get("agents"))
         self.vm = PolicyVM(self.compiled.bytecode)
         self.judges = list(judges)
-        if not self.judges:
-            # Fail closed: with no judge, Path B can never turn its key.
-            raise TwoKeyConfigError("no_judges: configure at least one Path B judge")
-        judge_ids = [getattr(j, "judge_id", None) for j in self.judges]
-        if any(not isinstance(i, str) or not i for i in judge_ids) or len(set(judge_ids)) != len(judge_ids):
-            # Ballots are matched to judges by id; a shared id lets one judge's ballot stand in for another's.
-            raise TwoKeyConfigError("duplicate_judge_id: judge ids must be unique, non-empty strings")
-        self.quorum = (quorum or QuorumPolicy()).resolved(len(self.judges))
-        # Hold a checked tool that keeps leaving calls unanswered (gateway.py); the gateway adds high_assurance, which always holds.
-        self.unanswered_hold = unanswered_hold
-        unmeetable = unmeetable_floor(self.judges, self.quorum)
-        if unmeetable:
-            # Never met: every authorize would deny, after sending the call to every judge (#54).
-            raise TwoKeyConfigError(f"{unmeetable}: the quorum policy (required_yes={self.quorum.required_yes}, "
-                                    f"min_responding={self.quorum.effective_min_responding}, min_distinct_providers="
-                                    f"{self.quorum.min_distinct_providers}) cannot be met by these judges")
-        if self.quorum.timeout_seconds is None:
-            # Fail closed on a hung judge: every round ends by the deadline, and a late judge abstains.
-            raise TwoKeyConfigError("Path B needs a hard deadline: quorum timeout_seconds must be a positive "
-                                    "number, not None")
-        check_judge_set(self.judges, self.quorum)
+        self._check_judges_and_quorum(quorum, unanswered_hold)
         self._check_writable(on_writable_paths, check_paths)
         self.scanner = self._check_scanner(scanner)
         self.siem = self._check_siem(siem)
         self.delivery = None
         self.refused_tokens = None
         self.agent_lock_fd: int | None = None     # a proxy's one-proxy-per-agent lock (mcp_proxy/core.py)
-        lone = lone_judge_warning(self.judges, self.quorum)
-        if lone:      # allowed, and recorded in quorum_policy; said once, so the operator sees it (run 6x, X03)
-            print(f"two-key: WARNING: {lone}", file=sys.stderr)
-        for line in self.quorum.judge_history.less_than_default():
-            # Allowed, also under high_assurance, and recorded in quorum_policy (D2); said once at start.
-            print(f"two-key: WARNING: quorum.judge_history {line}", file=sys.stderr)
+        self._warn_at_start()
         # Judge != monitored agent, from operator configuration only (identity.py): refused on the agent's
         # credential at any address, or keyless on the agent's keyless address; likely accidents are warned on
         # stderr and recorded below.
         self.separation = self._check_separation(monitored_agent, allow_test_doubles)
         # Judge diversity (opt-in): some judge must be from a maker no monitored agent uses (quorum.other_maker).
         self._agent_makers = agent_makers(self._agent_sources)
-        if self.quorum.require_other_maker and not any(other_maker(j, self._agent_makers) for j in self.judges):
-            raise TwoKeyConfigError("judge_diversity_unmet: quorum.require_other_maker needs a judge whose model "
-                                    f"maker is not the monitored agent's ({sorted(self._agent_makers) or 'unknown'}); "
-                                    "add one, or set the judge's maker: label (docs/JUDGES_AND_QUORUM.md)")
+        self._require_other_maker()
         # The resolved identities are written once, in constitution_loaded; every decision entry
         # carries the digest of the policy in effect (policy_digest) and of those identities (identities_digest).
         sep = self.separation.to_record()
@@ -338,26 +352,7 @@ class TwoKey:
         self._policy_digest = policy_digest(self.quorum.to_record())
         self._decision_context = {"policy_digest": self._policy_digest,
                                   "identities_digest": self._identities_digest}
-        try:
-            valid_ttl(ttl_seconds)       # an int in 1..MAX_TTL_SECONDS (300); NaN, inf, floats refused
-        except ValueError as e:
-            raise TwoKeyConfigError(f"ttl_out_of_range: {e}") from None
-        self.ttl_seconds = ttl_seconds
-        # The minting key is not the principal key, and it is not given to the gateway.
-        # max_ttl_seconds: verify() refuses any token that lives longer than this TwoKey's TTL.
-        self.issuer = None
-        if not private_key and self._has_capability_key(ledger):
-            # Its constitution_loaded would pin no capability key. Once tokens exist (issued before it, or by a
-            # keyed TwoKey still running), every later keyed start would refuse with capability_key_unpinned (#48).
-            raise TwoKeyConfigError("keyless_start_refused: a TwoKey with private_key= has run on this ledger; a "
-                                    "start without it would record no capability key and block later keyed "
-                                    "starts. Pass private_key=")
-        if private_key:
-            try:
-                cap_key = open_capability_key(ledger, public_key)
-            except CapabilityKeyError as e:
-                raise TwoKeyConfigError(str(e)) from e
-            self.issuer = CapabilityIssuer(cap_key, clock=clock, max_ttl_seconds=ttl_seconds)
+        self._open_issuer(ledger, public_key, private_key, clock, ttl_seconds)
         # The tool check (#28): a stamp key only when a signed tool pins a receipt key, so a setup without one
         # makes no key and records exactly what it did before.
         self.stamp_signer = self._stamp_signer(ledger, private_key, clock)
@@ -386,6 +381,66 @@ class TwoKey:
         self._in_flight_lock = threading.Lock()
         self._flight = threading.local()
         self._start_siem()
+
+    def _check_judges_and_quorum(self, quorum: QuorumPolicy | None, unanswered_hold: bool) -> None:
+        if not self.judges:
+            # Fail closed: with no judge, Path B can never turn its key.
+            raise TwoKeyConfigError("no_judges: configure at least one Path B judge")
+        judge_ids = [getattr(j, "judge_id", None) for j in self.judges]
+        if any(not isinstance(i, str) or not i for i in judge_ids) or len(set(judge_ids)) != len(judge_ids):
+            # Ballots are matched to judges by id; a shared id lets one judge's ballot stand in for another's.
+            raise TwoKeyConfigError("duplicate_judge_id: judge ids must be unique, non-empty strings")
+        self.quorum = (quorum or QuorumPolicy()).resolved(len(self.judges))
+        # Hold a checked tool that keeps leaving calls unanswered (gateway.py); the gateway adds high_assurance,
+        # which always holds.
+        self.unanswered_hold = unanswered_hold
+        unmeetable = unmeetable_floor(self.judges, self.quorum)
+        if unmeetable:
+            # Never met: every authorize would deny, after sending the call to every judge (#54).
+            raise TwoKeyConfigError(f"{unmeetable}: the quorum policy (required_yes={self.quorum.required_yes}, "
+                                    f"min_responding={self.quorum.effective_min_responding}, min_distinct_providers="
+                                    f"{self.quorum.min_distinct_providers}) cannot be met by these judges")
+        if self.quorum.timeout_seconds is None:
+            # Fail closed on a hung judge: every round ends by the deadline, and a late judge abstains.
+            raise TwoKeyConfigError("Path B needs a hard deadline: quorum timeout_seconds must be a positive "
+                                    "number, not None")
+        check_judge_set(self.judges, self.quorum)
+
+    def _warn_at_start(self) -> None:
+        lone = lone_judge_warning(self.judges, self.quorum)
+        if lone:      # allowed, and recorded in quorum_policy; said once, so the operator sees it (run 6x, X03)
+            print(f"two-key: WARNING: {lone}", file=sys.stderr)
+        for line in self.quorum.judge_history.less_than_default():
+            # Allowed, also under high_assurance, and recorded in quorum_policy (D2); said once at start.
+            print(f"two-key: WARNING: quorum.judge_history {line}", file=sys.stderr)
+
+    def _require_other_maker(self) -> None:
+        if self.quorum.require_other_maker and not any(other_maker(j, self._agent_makers) for j in self.judges):
+            raise TwoKeyConfigError("judge_diversity_unmet: quorum.require_other_maker needs a judge whose model "
+                                    f"maker is not the monitored agent's ({sorted(self._agent_makers) or 'unknown'}); "
+                                    "add one, or set the judge's maker: label (docs/JUDGES_AND_QUORUM.md)")
+
+    def _open_issuer(self, ledger, public_key, private_key, clock, ttl_seconds: int) -> None:
+        try:
+            valid_ttl(ttl_seconds)       # an int in 1..MAX_TTL_SECONDS (300); NaN, inf, floats refused
+        except ValueError as e:
+            raise TwoKeyConfigError(f"ttl_out_of_range: {e}") from None
+        self.ttl_seconds = ttl_seconds
+        # The minting key is not the principal key, and it is not given to the gateway.
+        # max_ttl_seconds: verify() refuses any token that lives longer than this TwoKey's TTL.
+        self.issuer = None
+        if not private_key and self._has_capability_key(ledger):
+            # Its constitution_loaded would pin no capability key. Once tokens exist (issued before it, or by a
+            # keyed TwoKey still running), every later keyed start would refuse with capability_key_unpinned (#48).
+            raise TwoKeyConfigError("keyless_start_refused: a TwoKey with private_key= has run on this ledger; a "
+                                    "start without it would record no capability key and block later keyed "
+                                    "starts. Pass private_key=")
+        if private_key:
+            try:
+                cap_key = open_capability_key(ledger, public_key)
+            except CapabilityKeyError as e:
+                raise TwoKeyConfigError(str(e)) from e
+            self.issuer = CapabilityIssuer(cap_key, clock=clock, max_ttl_seconds=ttl_seconds)
 
     def _stamp_signer(self, ledger, private_key, clock) -> StampSigner | None:
         """The gateway's stamp signer when a signed tool turns the tool check on (#28), else None."""
@@ -665,11 +720,54 @@ class TwoKey:
                    facts: Mapping[str, Any] | None = None) -> Decision:
         # agent was built by authorize()/authorize_from_agent via ledger_agent_record
         # (type and 256-char caps). Hosting is a deployment fact, not a trust decision.
-        # The raw claim is measured before anything reads it: an oversized one keeps only size and digest.
         # Each input is copied once into built-in types (any Mapping becomes a dict), and everything below
         # reads only the copy: a custom Mapping cannot be sized by its str() and then read as 5 MB.
-        # Depth first, so a claim nested too deeply is malformed_action on every Python version.
-        # MAX_INPUT_DEPTH leaves room for the levels the claim gains inside a judge's record or the ledger.
+        call = _Call(origin, agent)
+        refused = self._copy_claim(call, action)
+        if refused is None:
+            refused = self._copy_arguments(call, arguments)
+        if refused is None:
+            refused = self._copy_proposal(call, proposal)
+        if refused is None:
+            self._copy_facts(call, facts)
+            refused = self._select_spec(call)
+        if refused is None:
+            refused = self._derive_call(call)
+        if refused is not None:
+            return refused
+        if call.spec is None and self.compiled.fields:
+            # No spec means the tool is not allow-listed, so Path A denies; the defaults keep a custom-field
+            # rule from faulting first, so the deny names the rule that caught it.
+            call.normalized = replace(call.normalized, fields=field_defaults(self.compiled.fields))
+        path_a = self.vm.eval(call.normalized)
+        path_a_rec = {"allowed": path_a.allowed, "reason": path_a.reason, "denied_by": path_a.denied_by}
+        binding = {
+            "action_hash": canonical_hash(call.normalized.to_record()),
+            "constitution_hash": self.constitution.digest,
+            "nl_hash": self.compiled.nl_hash,
+            "bytecode_hash": self.compiled.bytecode_hash,
+        }
+        # From here both paths answer. A Path A deny does not skip Path B.
+        judged = self._path_b(call, binding, path_a_rec, agent_session)
+        if isinstance(judged, Decision):
+            return judged
+        quorum_passed, quorum_reason, path_b_rec, history = judged
+        deny_reason = call.deny_reason
+        allowed = bool(path_a.allowed and quorum_passed and deny_reason is None)
+        if deny_reason:
+            reason = deny_reason
+        elif allowed:
+            reason = "both_paths_allow"
+        else:
+            reason = path_a.reason if not path_a.allowed else quorum_reason
+        return self._record_round(call, allowed, reason, path_a_rec, path_b_rec, history)
+
+    def _copy_claim(self, call: "_Call", action: Any) -> Decision | None:
+        """The action claim, copied and normalized. The raw claim is measured before anything reads it: an
+        oversized one keeps only size and digest. Depth first, so a claim nested too deeply is malformed_action on
+        every Python version. MAX_INPUT_DEPTH leaves room for the levels the claim gains inside a judge's record or
+        the ledger."""
+        origin, agent = call.origin, call.agent
         claim = action.to_record() if isinstance(action, Action) else action
         try:
             claim = to_plain(claim, max_depth=MAX_INPUT_DEPTH, what="action claim is",
@@ -684,9 +782,14 @@ class TwoKey:
         if claim_size < 0 or claim_size > MAX_ACTION_BYTES:
             return self._deny(origin, "action_too_large", agent, None, None, size_record(claim, "action"))
         try:
-            normalized = normalize_action(claim)
+            call.normalized = normalize_action(claim)
         except ActionValidationError as e:   # the message names the field, never its value
             return self._deny(origin, f"malformed_action:{e}", agent, None, None)
+        call.claim = claim
+        return None
+
+    def _copy_arguments(self, call: "_Call", arguments: Any) -> Decision | None:
+        origin, agent = call.origin, call.agent
         try:
             arguments = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what=_TOOL_ARGS_ARE,
                                  max_items=MAX_ARGS_BYTES // 2)
@@ -714,7 +817,13 @@ class TwoKey:
         # Before anything is derived, judged, or ledgered: only the size and digest are kept.
         if oversized:
             return self._deny(origin, "args_too_large", agent, None, None, size_record(arguments, "tool_args"))
-        try:   # a structured proposal is held to the same depth and types, and copied like the args
+        call.arguments, call.frozen_digest = arguments, frozen_digest
+        return None
+
+    def _copy_proposal(self, call: "_Call", proposal: Any) -> Decision | None:
+        """A structured proposal is held to the same depth and types, and copied like the args."""
+        origin, agent = call.origin, call.agent
+        try:
             proposal = to_plain(proposal, max_depth=MAX_INPUT_DEPTH, what="proposal is",
                                 max_items=MAX_ARGS_BYTES // 2)
         except OversizeError:
@@ -724,256 +833,268 @@ class TwoKey:
                               {"proposal_omitted": True, "proposal_error": cap_ledger_text(str(e))})
         if args_too_large(proposal):
             return self._deny(origin, "proposal_too_large", agent, None, None, size_record(proposal, "proposal"))
-        # Caller-supplied facts are copied once, under the same caps as the arguments. A copy that fails is a
-        # derive deny below (both paths still run), never a fact read from the original object.
-        facts_error = None
-        if facts is not None:
-            try:
-                facts = to_plain(facts, max_depth=MAX_INPUT_DEPTH, what="facts are", max_items=MAX_ARGS_BYTES // 2)
-                if args_too_large(facts):
-                    facts_error = "facts_too_large"
-            except OversizeError:
-                facts_error = "facts_too_large"
-            except EncodingError:
-                facts_error = "facts_unreadable"
-        spec = None
-        if self.compiled.specs_enforced:
-            spec = self.compiled.tool_specs.get(normalized.tool)
-        if spec is not None and not tool_allows(spec, (agent or {}).get("id")):
+        call.proposal = proposal
+        return None
+
+    @staticmethod
+    def _copy_facts(call: "_Call", facts: Any) -> None:
+        """Caller-supplied facts are copied once, under the same caps as the arguments. A copy that fails is a
+        derive deny (both paths still run), never a fact read from the original object."""
+        call.facts = facts
+        if facts is None:
+            return
+        try:
+            call.facts = to_plain(facts, max_depth=MAX_INPUT_DEPTH, what="facts are", max_items=MAX_ARGS_BYTES // 2)
+            if args_too_large(call.facts):
+                call.facts_error = "facts_too_large"
+        except OversizeError:
+            call.facts_error = "facts_too_large"
+        except EncodingError:
+            call.facts_error = "facts_unreadable"
+
+    def _select_spec(self, call: "_Call") -> Decision | None:
+        """The tool's signed spec. A tool the roster gives to other agents, or one that is held, is denied here."""
+        tool = call.normalized.tool
+        spec = self.compiled.tool_specs.get(tool) if self.compiled.specs_enforced else None
+        if spec is not None and not tool_allows(spec, (call.agent or {}).get("id")):
             # The signed roster gives this tool to other agents (two_key/roster.py): no judge sees the call.
-            return self._deny(origin, "tool_not_for_agent", agent, None, None, {"tool": normalized.tool},
-                              subject_tool=normalized.tool)
-        held = self._early_deny(spec, normalized.tool, arguments, origin, agent)
+            return self._deny(call.origin, "tool_not_for_agent", call.agent, None, None, {"tool": tool},
+                              subject_tool=tool)
+        held = self._early_deny(spec, tool, call.arguments, call.origin, call.agent)
         if held:
             return held
-        form = None
-        claimed_data_class = normalized.data_class
-        deny_reason = None
-        scanned: Outcome | None = None
-        scanner_change: tuple[str, dict] | None = None
-        tool_args_digest: str | None = None       # a checked tool's token binds what the tool receives (#28)
-        # What the judge history and the decision's subject may show of this call (history.py): signed values only.
-        shown: list[str] = []
-        amount_seen: float | None = None
-        if spec is not None:
-            proposed: Mapping[str, Any] = claim if isinstance(claim, dict) else {}
-            blocked = blocked_from_rules(self.compiled.rules)
-            try:
-                if not isinstance(arguments, Mapping):
-                    raise DeriveError("arguments_not_object")
-                if facts_error:
-                    raise DeriveError(facts_error)
-                if self.scanner is not None and self.scanner.scans(spec):
-                    # Two-Key fills the verdict itself, after the call reads under its spec; nothing the agent
-                    # or the integration supplies stands in for it.
-                    if facts is not None and not isinstance(facts, Mapping):
-                        raise DeriveError("facts_not_object")
-                    if facts is not None and self.scanner.field in facts:
-                        raise DeriveError("scan_fact_supplied")
-                    derive(spec, arguments, self.compiled.fields, {**(facts or {}), self.scanner.field: "unavailable"})
-                    scanned, scanner_change = self._scan(normalized.tool, arguments, proposal,
-                                                         self.scanner.passes_encrypted(spec))
-                    facts = {**(facts or {}), self.scanner.field: scanned.verdict}
-                derived = derive(spec, arguments, self.compiled.fields, facts)
-            except FileDeniedError as exc:
-                # A declared file Two-Key cannot read, or over a file limit, is not a well-formed call within
-                # limits: denied before the scanner and both paths, whatever the stance. The ledger gets the
-                # file's argument path, why, and sizes; the agent gets the code.
-                return self._deny(origin, exc.reason, agent, None, None,
-                                  {"tool": normalized.tool, "file_denied": exc.record,
-                                   "tool_args_digest": f"sha256:{frozen_digest}"}, subject_tool=normalized.tool)
-            except DeriveError as exc:
-                deny_reason = f"derive_failed:{cap_ledger_text(exc.reason)}"
-                # No custom field values were derived, so a deny_if_fields rule reaches LOAD_FIELD with
-                # nothing to load and Path A records a vm_fault: still a deny, and honest about why.
-                normalized = replace(normalized, data_class="classified", irreversible=True)
-            else:
-                mismatch = disagreement(proposed, derived)
-                if mismatch:
-                    deny_reason = mismatch
-                form = form_for(derived, claimed_data_class, blocked)
-                shown = shown_parties(spec, derived.counterparties, blocked)
-                tool_args_digest = _checked_args_hash(spec, arguments, derived)
-                if spec.get("amount"):
-                    amount_seen = derived.amount_usd
-                party = form["counterparty"] if derived.counterparties else normalized.counterparty
-                normalized = replace(
-                    normalized,
-                    amount_usd=float(form["amount_usd"]),
-                    data_class=form["data_class"],
-                    counterparty=party,
-                    irreversible=bool(form["irreversible"]),
-                    fields=dict(derived.fields),     # from the bytes or facts; Path A reads them with LOAD_FIELD
-                    fact_fields=derived.fact_fields,
-                )
-                if (
-                    deny_reason is None
-                    and disallowed_party(spec, arguments)
-                    and not (set(derived.counterparties) & blocked)
-                ):
-                    deny_reason = "counterparty_not_allowed"
-        if spec is None and self.compiled.fields:
-            # No spec means the tool is not allow-listed, so Path A denies; the defaults keep a custom-field
-            # rule from faulting first, so the deny names the rule that caught it.
-            normalized = replace(normalized, fields=field_defaults(self.compiled.fields))
-        path_a = self.vm.eval(normalized)
-        path_a_rec = {"allowed": path_a.allowed, "reason": path_a.reason, "denied_by": path_a.denied_by}
-        binding = {
-            "action_hash": canonical_hash(normalized.to_record()),
-            "constitution_hash": self.constitution.digest,
-            "nl_hash": self.compiled.nl_hash,
-            "bytecode_hash": self.compiled.bytecode_hash,
-        }
-        # From here both paths answer. A Path A deny does not skip Path B.
-        # After a derive deny, judges do not receive the argument bytes unless
-        # the quorum policy opts in. The normalized record still goes to Path B.
-        judge_args: Mapping | None = arguments
-        judge_proposal = proposal
-        round_binding = binding
-        history_digest: str | None = None
-        history_failed: str | None = None
-        history_basis: dict | None = None
-        built_size: int | None = None
-        judge_action = normalized
-        if scanned is not None:
+        call.spec = spec
+        call.claimed_data_class = call.normalized.data_class
+        return None
+
+    def _derive_call(self, call: "_Call") -> Decision | None:
+        """Read the call under its spec. A derive failure is a deny reason, not a refusal: both paths still run."""
+        spec = call.spec
+        if spec is None:
+            return None
+        proposed: Mapping[str, Any] = call.claim if isinstance(call.claim, dict) else {}
+        blocked = blocked_from_rules(self.compiled.rules)
+        try:
+            derived = self._derive_checked(call)
+        except FileDeniedError as exc:
+            # A declared file Two-Key cannot read, or over a file limit, is not a well-formed call within
+            # limits: denied before the scanner and both paths, whatever the stance. The ledger gets the
+            # file's argument path, why, and sizes; the agent gets the code.
+            tool = call.normalized.tool
+            return self._deny(call.origin, exc.reason, call.agent, None, None,
+                              {"tool": tool, "file_denied": exc.record,
+                               "tool_args_digest": f"sha256:{call.frozen_digest}"}, subject_tool=tool)
+        except DeriveError as exc:
+            call.deny_reason = f"derive_failed:{cap_ledger_text(exc.reason)}"
+            # No custom field values were derived, so a deny_if_fields rule reaches LOAD_FIELD with
+            # nothing to load and Path A records a vm_fault: still a deny, and honest about why.
+            call.normalized = replace(call.normalized, data_class="classified", irreversible=True)
+            return None
+        self._apply_derived(call, derived, proposed, blocked)
+        return None
+
+    def _derive_checked(self, call: "_Call") -> Any:
+        spec, arguments, facts = call.spec, call.arguments, call.facts
+        if not isinstance(arguments, Mapping):
+            raise DeriveError("arguments_not_object")
+        if call.facts_error:
+            raise DeriveError(call.facts_error)
+        if self.scanner is not None and self.scanner.scans(spec):
+            # Two-Key fills the verdict itself, after the call reads under its spec; nothing the agent
+            # or the integration supplies stands in for it.
+            if facts is not None and not isinstance(facts, Mapping):
+                raise DeriveError("facts_not_object")
+            if facts is not None and self.scanner.field in facts:
+                raise DeriveError("scan_fact_supplied")
+            derive(spec, arguments, self.compiled.fields, {**(facts or {}), self.scanner.field: "unavailable"})
+            call.scanned, call.scanner_change = self._scan(call.normalized.tool, arguments, call.proposal,
+                                                           self.scanner.passes_encrypted(spec))
+            facts = {**(facts or {}), self.scanner.field: call.scanned.verdict}
+        return derive(spec, arguments, self.compiled.fields, facts)
+
+    @staticmethod
+    def _apply_derived(call: "_Call", derived: Any, proposed: Mapping[str, Any], blocked: Any) -> None:
+        """What Path A reads: the form from the bytes, with any disagreement with the claim as the deny reason."""
+        spec, normalized = call.spec, call.normalized
+        mismatch = disagreement(proposed, derived)
+        if mismatch:
+            call.deny_reason = mismatch
+        form = form_for(derived, call.claimed_data_class, blocked)
+        call.form = form
+        call.shown = shown_parties(spec, derived.counterparties, blocked)
+        call.tool_args_digest = _checked_args_hash(spec, call.arguments, derived)
+        if spec.get("amount"):
+            call.amount_seen = derived.amount_usd
+        party = form["counterparty"] if derived.counterparties else normalized.counterparty
+        call.normalized = replace(
+            normalized,
+            amount_usd=float(form["amount_usd"]),
+            data_class=form["data_class"],
+            counterparty=party,
+            irreversible=bool(form["irreversible"]),
+            fields=dict(derived.fields),     # from the bytes or facts; Path A reads them with LOAD_FIELD
+            fact_fields=derived.fact_fields,
+        )
+        if (
+            call.deny_reason is None
+            and disallowed_party(spec, call.arguments)
+            and not (set(derived.counterparties) & blocked)
+        ):
+            call.deny_reason = "counterparty_not_allowed"
+
+    def _judge_inputs(self, call: "_Call") -> tuple[Any, Any, Any]:
+        """(arguments, proposal, action record) the judges receive. After a derive deny, judges do not receive the
+        argument bytes unless the quorum policy opts in. The normalized record still goes to Path B."""
+        judge_args: Mapping | None = call.arguments
+        judge_proposal = call.proposal
+        judge_action = call.normalized
+        if call.scanned is not None:
             # Files appear as their digest and size, never their content. Flagged: no arguments and no proposal
             # text for the judges, unless the policy opts in, so a detected secret is not sent to a judge vendor.
-            judge_args = scanned.judge_args
-            withheld = scanned.verdict == "flagged" and not self.quorum.tool_args_on_scan_flag
+            judge_args = call.scanned.judge_args
+            withheld = call.scanned.verdict == "flagged" and not self.quorum.tool_args_on_scan_flag
             if withheld:
                 judge_args, judge_proposal = None, ""
-            judge_action = replace(normalized, scan=scanned.judge_summary(withheld))
-        elif self.scanner is not None and spec is None:
+            judge_action = replace(call.normalized, scan=call.scanned.judge_summary(withheld))
+        elif self.scanner is not None and call.spec is None:
             judge_args = None      # not a signed tool: not scanned, so its arguments are not sent to the judges
-        if _derive_deny(deny_reason) and not self.quorum.tool_args_on_derive_deny:
+        if _derive_deny(call.deny_reason) and not self.quorum.tool_args_on_derive_deny:
             judge_args = None
-        if deny_reason and deny_reason.startswith("derive_failed:") and judge_args is None:
+        return judge_args, judge_proposal, judge_action
+
+    def _path_b(self, call: "_Call", binding: dict, path_a_rec: dict,
+                agent_session: str | None) -> Decision | tuple:
+        """``(quorum_passed, quorum_reason, path_b_rec, history)``, or a refusal before any judge sees the call.
+        ``history`` is ``(digest, failure, basis, built_size)``."""
+        judge_args, judge_proposal, judge_action = self._judge_inputs(call)
+        if call.deny_reason and call.deny_reason.startswith("derive_failed:") and judge_args is None:
             # The call cannot be read under its spec, so it is denied already, and judges would get a form with
             # nothing derived in it and no arguments: there is nothing to judge. They are not asked; Path B is
             # ledgered as skipped. With tool_args_on_derive_deny they see the arguments, and are asked.
-            quorum_passed, quorum_reason = False, "skipped:derive_failed"
-            path_b_rec = {"passed": False, "reason": quorum_reason, "yes": 0, "no": 0, "abstain": 0,
-                          "skipped": True, "ballots": []}
-        else:
-            try:
-                # Re-read the named agent credential. A placeholder session must not hide it.
-                # Unreadable: deny before any judge sees the call. The value is not in the reason.
-                configured = configured_agent_secrets(self._agent_sources)
-            except IdentityError:
-                return self._deny(origin, "agent_credential_unreadable", agent, path_a_rec, None)
-            if self.quorum.judge_history.enabled:
-                summary, history_basis, history_failed = self._history_for(
-                    normalized.tool if spec is not None else None, shown, bool(spec and spec.get("amount")),
-                    agent, self.scanner is not None)
-                if summary is not None:
-                    built_size = history_basis["ledger_size"]
-                    history_digest = judge_history.digest(summary)
-                    judge_action = replace(judge_action, history=summary)
-                    round_binding = {**binding, "history_hash": history_digest}
-            if history_failed is not None and self.quorum.judge_history.on_failure == "deny":
-                # Never a call judged without its history, unless the operator chose that (D1).
-                quorum_passed, quorum_reason = False, "skipped:history_failed"
-                path_b_rec = {"passed": False, "reason": quorum_reason, "yes": 0, "no": 0, "abstain": 0,
-                              "skipped": True, "ballots": []}
-                deny_reason = deny_reason or "internal_error:history"
-            else:
-                quorum = convene(self.judges, self.compiled.judge_text, judge_action, judge_proposal,
-                                 self.quorum, round_binding, judge_args, agent_session,
-                                 configured_secrets=configured, agent_makers=self._agent_makers)
-                quorum_passed, quorum_reason = quorum.passed, quorum.reason
-                path_b_rec = {"passed": quorum.passed, "reason": quorum.reason,
-                              "yes": quorum.yes, "no": quorum.no, "abstain": quorum.abstain,
-                              # One record per judge (0.8.0): which judge said what, never the rationale text.
-                              "ballots": ballot_records(quorum.ballots, self._fp_key),
-                              "ballot_digest_key_id": fingerprint_key_id(self._fp_key)}
-        allowed = bool(path_a.allowed and quorum_passed and deny_reason is None)
-        if deny_reason:
-            reason = deny_reason
-        elif allowed:
-            reason = "both_paths_allow"
-        else:
-            reason = path_a.reason if not path_a.allowed else quorum_reason
+            return False, "skipped:derive_failed", _skipped_path_b("skipped:derive_failed"), (None, None, None, None)
+        try:
+            # Re-read the named agent credential. A placeholder session must not hide it.
+            # Unreadable: deny before any judge sees the call. The value is not in the reason.
+            configured = configured_agent_secrets(self._agent_sources)
+        except IdentityError:
+            return self._deny(call.origin, "agent_credential_unreadable", call.agent, path_a_rec, None)
+        judge_action, round_binding, history = self._with_history(call, judge_action, binding)
+        if history[1] is not None and self.quorum.judge_history.on_failure == "deny":
+            # Never a call judged without its history, unless the operator chose that (D1).
+            call.deny_reason = call.deny_reason or "internal_error:history"
+            return False, "skipped:history_failed", _skipped_path_b("skipped:history_failed"), history
+        quorum = convene(self.judges, self.compiled.judge_text, judge_action, judge_proposal,
+                         self.quorum, round_binding, judge_args, agent_session,
+                         configured_secrets=configured, agent_makers=self._agent_makers)
+        path_b_rec = {"passed": quorum.passed, "reason": quorum.reason,
+                      "yes": quorum.yes, "no": quorum.no, "abstain": quorum.abstain,
+                      # One record per judge (0.8.0): which judge said what, never the rationale text.
+                      "ballots": ballot_records(quorum.ballots, self._fp_key),
+                      "ballot_digest_key_id": fingerprint_key_id(self._fp_key)}
+        return quorum.passed, quorum.reason, path_b_rec, history
+
+    def _with_history(self, call: "_Call", judge_action: Any, binding: dict) -> tuple[Any, dict, tuple]:
+        """(judge action, round binding, history) with the judge history summary added, when it is on."""
+        if not self.quorum.judge_history.enabled:
+            return judge_action, binding, (None, None, None, None)
+        summary, history_basis, history_failed = self._history_for(
+            call.normalized.tool if call.spec is not None else None, call.shown,
+            bool(call.spec and call.spec.get("amount")), call.agent, self.scanner is not None)
+        if summary is None:
+            return judge_action, binding, (None, history_failed, history_basis, None)
+        history_digest = judge_history.digest(summary)
+        return (replace(judge_action, history=summary), {**binding, "history_hash": history_digest},
+                (history_digest, history_failed, history_basis, history_basis["ledger_size"]))
+
+    def _record_round(self, call: "_Call", allowed: bool, reason: str, path_a_rec: dict, path_b_rec: dict,
+                      history: tuple) -> Decision:
+        """Ledger the round, mint the token for an allow, and ledger the decision, in one hold of the lock."""
+        history_digest, history_failed, history_basis, built_size = history
         token = None
-        subject = subject_record(normalized.tool if spec is not None else None, shown, amount_seen)
+        subject = subject_record(call.normalized.tool if call.spec is not None else None, call.shown,
+                                 call.amount_seen)
         try:
             with self.ledger.exclusive():       # the entries and the checkpoint over them in one hold (run 9y, S6c)
-                body_omitted = False
-                if allowed and built_size is not None and spec is not None and self._history.approved_after(
-                        self.ledger.entries, built_size, normalized.tool, frozenset(shown)):
+                if allowed and built_size is not None and call.spec is not None and self._history.approved_after(
+                        self.ledger.entries, built_size, call.normalized.tool, frozenset(call.shown)):
                     # The re-check at mint (D7): under the lock, after reading what other processes wrote. An
                     # approved call for this tool and party landed after this round's summary was built, so the
                     # judges did not see it. No token; the agent's retry is judged with the new history.
                     allowed, reason = False, "history_changed"
-
-                def _bounded(kind: str, body: dict):
-                    nonlocal body_omitted
-                    entry = self.ledger.append_bounded(kind, body)
-                    if entry.body.get("body_omitted"):
-                        body_omitted = True
-                    return entry
-
-                _bounded("proposal", {"tool": normalized.tool, "proposal": proposal, "agent": agent})
-                if spec is not None:
-                    record = {
-                        "tool": normalized.tool,
-                        "form": form,
-                        "claimed_data_class": claimed_data_class,
-                        "deny_reason": deny_reason,
-                        # Names of keys the tool will not receive. Never their values.
-                        "dropped_keys": dropped_keys(spec, arguments),
-                    }
-                    if normalized.fact_fields:      # which form fields are caller-supplied facts; absent otherwise
-                        record["fact_fields"] = list(normalized.fact_fields)
-                    _bounded("action_normalized", record)
-                if scanner_change is not None:
-                    _bounded(*scanner_change)
-                if scanned is not None:
-                    _bounded("scan", scanned.ledger_record(self.scanner.stance))
-                _bounded("path_a", path_a_rec)
-                _bounded("path_b", path_b_rec)
-                if history_failed is not None:
-                    _bounded("judge_history_failed", {"error_class": history_failed,
-                                                      "on_failure": self.quorum.judge_history.on_failure,
-                                                      "tool": subject["tool"]})
-                # body_omitted is only for an already-decided DENY audit entry. If it would
-                # fire on a path about to issue a token, fail closed instead.
-                blocked = self._issue_blocked(body_omitted) if allowed else None
-                if blocked:
-                    allowed, reason = False, blocked
-                if allowed:
-                    if self.issuer is None:
-                        allowed, reason = False, "no_issuer_key"
-                    else:
-                        issued = self.issuer.issue(
-                            tool=normalized.tool, arguments=arguments, args_digest=frozen_digest,
-                            ledger_root=self.ledger.merkle_root(), ledger_size=self.ledger.size(),
-                            bytecode_hash=self.compiled.bytecode_hash, nl_hash=self.compiled.nl_hash,
-                            spec_hash=self.compiled.spec_hash,
-                            form=form, claimed_data_class=claimed_data_class if form is not None else None,
-                            ttl_seconds=self.ttl_seconds,
-                            scan=scanned.token_claim() if scanned is not None else None,
-                            tool_args_digest=tool_args_digest)
-                        token = issued.token
-                        # ledger_size and issued_at (0.9.1): what a rollover carries for a token still open at a seal.
-                        _bounded("capability_issued", {"jti": issued.payload["jti"],
-                                                       "token_hash": issued.token_hash,
-                                                       "ledger_root": issued.payload["ledger_root"],
-                                                       "ledger_size": issued.payload["ledger_size"],
-                                                       "issued_at": int(issued.payload["iat"])})
-                        if body_omitted:
-                            allowed, reason, token = False, REASON_LEDGER_BODY, None
-                _bounded("decision", {"allowed": allowed, "reason": reason, "agent": agent,
-                                      "origin": origin, **self._decision_context,
-                                      "at": format_time(self._now()), "subject": subject,
-                                      "history_digest": history_digest,
-                                      "history_basis": history_basis if history_digest else None})
-                if allowed and body_omitted:
+                write = _BoundedWriter(self.ledger)
+                self._write_round(write, call, path_a_rec, path_b_rec, history_failed, subject)
+                allowed, reason, token = self._mint(write, call, allowed, reason)
+                write("decision", {"allowed": allowed, "reason": reason, "agent": call.agent,
+                                   "origin": call.origin, **self._decision_context,
+                                   "at": format_time(self._now()), "subject": subject,
+                                   "history_digest": history_digest,
+                                   "history_basis": history_basis if history_digest else None})
+                if allowed and write.body_omitted:
                     allowed, reason, token = False, REASON_LEDGER_BODY, None
                 self._note_episodes()
                 self.ledger.checkpoint()
         except LedgerError as e:
-            return Decision(False, f"ledger_failed:{cap_ledger_text(str(e))}", None, path_a_rec, path_b_rec, self.ledger.size(), agent)
-        return Decision(allowed, reason, token if allowed else None, path_a_rec, path_b_rec, self.ledger.size(), agent)
+            return Decision(False, f"ledger_failed:{cap_ledger_text(str(e))}", None, path_a_rec, path_b_rec,
+                            self.ledger.size(), call.agent)
+        return Decision(allowed, reason, token if allowed else None, path_a_rec, path_b_rec, self.ledger.size(),
+                        call.agent)
+
+    def _write_round(self, write: "_BoundedWriter", call: "_Call", path_a_rec: dict, path_b_rec: dict,
+                     history_failed: str | None, subject: dict) -> None:
+        """The round's entries before the token: proposal, normalized action, scan, both paths, history failure."""
+        write("proposal", {"tool": call.normalized.tool, "proposal": call.proposal, "agent": call.agent})
+        if call.spec is not None:
+            record = {
+                "tool": call.normalized.tool,
+                "form": call.form,
+                "claimed_data_class": call.claimed_data_class,
+                "deny_reason": call.deny_reason,
+                # Names of keys the tool will not receive. Never their values.
+                "dropped_keys": dropped_keys(call.spec, call.arguments),
+            }
+            if call.normalized.fact_fields:      # which form fields are caller-supplied facts; absent otherwise
+                record["fact_fields"] = list(call.normalized.fact_fields)
+            write("action_normalized", record)
+        if call.scanner_change is not None:
+            write(*call.scanner_change)
+        if call.scanned is not None:
+            write("scan", call.scanned.ledger_record(self.scanner.stance))
+        write("path_a", path_a_rec)
+        write("path_b", path_b_rec)
+        if history_failed is not None:
+            write("judge_history_failed", {"error_class": history_failed,
+                                           "on_failure": self.quorum.judge_history.on_failure,
+                                           "tool": subject["tool"]})
+
+    def _mint(self, write: "_BoundedWriter", call: "_Call", allowed: bool, reason: str) -> tuple:
+        """``(allowed, reason, token)``. body_omitted is only for an already-decided DENY audit entry: if it would
+        fire on a path about to issue a token, fail closed instead."""
+        blocked = self._issue_blocked(write.body_omitted) if allowed else None
+        if blocked:
+            allowed, reason = False, blocked
+        if not allowed:
+            return allowed, reason, None
+        if self.issuer is None:
+            return False, "no_issuer_key", None
+        form = call.form
+        issued = self.issuer.issue(
+            tool=call.normalized.tool, arguments=call.arguments, args_digest=call.frozen_digest,
+            ledger_root=self.ledger.merkle_root(), ledger_size=self.ledger.size(),
+            bytecode_hash=self.compiled.bytecode_hash, nl_hash=self.compiled.nl_hash,
+            spec_hash=self.compiled.spec_hash,
+            form=form, claimed_data_class=call.claimed_data_class if form is not None else None,
+            ttl_seconds=self.ttl_seconds,
+            scan=call.scanned.token_claim() if call.scanned is not None else None,
+            tool_args_digest=call.tool_args_digest)
+        # ledger_size and issued_at (0.9.1): what a rollover carries for a token still open at a seal.
+        write("capability_issued", {"jti": issued.payload["jti"],
+                                    "token_hash": issued.token_hash,
+                                    "ledger_root": issued.payload["ledger_root"],
+                                    "ledger_size": issued.payload["ledger_size"],
+                                    "issued_at": int(issued.payload["iat"])})
+        if write.body_omitted:
+            return False, REASON_LEDGER_BODY, None
+        return allowed, reason, issued.token
 
     def authorize_from_agent(self, agent, proposal_text: str, *, agent_session: str | None = None,
                              origin: str = "library", facts: Any = None) -> Decision:

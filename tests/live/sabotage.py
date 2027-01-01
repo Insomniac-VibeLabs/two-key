@@ -74,8 +74,8 @@ PATCHES = {
     },
     "history_digest_unbound": {
         "file": "core.py",
-        "edits": [("                    history_digest = judge_history.digest(summary)",
-                   "                    history_digest = judge_history.digest({**summary, \"planted\": True})")],
+        "edits": [("        history_digest = judge_history.digest(summary)",
+                   "        history_digest = judge_history.digest({**summary, \"planted\": True})")],
         "what": "the ledgered history digest no longer matches the summary the judges were sent (0.8.0, #1)",
     },
     "gateway_skips_argument_hash": {
