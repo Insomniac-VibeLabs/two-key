@@ -37,7 +37,7 @@ which weakenings of Two-Key the harness would notice at all; it is a different q
 | F16 | The guard uses a fixed claim and looks facts up twice | tests/test_guard.py | no | The library route |
 | F17 | The MCP proxy: only signed tools are shown, others are `tool_not_offered`, a changed schema refuses | tests/test_mcp_proxy.py, tests/test_mcp_proxy_sdk.py | yes | |
 | F18 | Every key, lock and permission goes through `_platform.py` | tests/test_platform.py, tests/test_text_io.py | no | A pass runs on one operating system; CI runs the unit tests on all three |
-| F19 | Writable paths, including the upstream server's files behind a launcher (#13) | tests/test_writable_paths.py, tests/test_upstream_paths.py | partly | Python 3.15's compiled-file check (#27) needs 3.15, which a pass does not run on yet; group-write bits need a second account |
+| F19 | Writable paths, including the upstream server's files behind a launcher (#13) | tests/test_writable_paths.py, tests/test_upstream_paths.py | partly | Python 3.15's compiled-file check (#27) needs 3.15, which a pass does not run on yet (CI's unit tests do); group-write bits need a second account |
 | F20 | The agent's account: same, root, unknown, or able to write refuses | tests/test_agent_access.py | partly | Root, unknown and `agent_can_write` need a second account; a pass reaches `agent_same_account` and the setting's own checks |
 | F21 | Two proxies on one ledger | tests/test_ledger_shared.py | yes | |
 | F22 | Content scanning: Two-Key starts every scan; unavailable is never clean; declared files | tests/test_scan.py, tests/test_scanners.py, tests/test_scan_encrypted.py | yes | |

@@ -206,6 +206,7 @@ SPDX-License-Identifier: Apache-2.0
 - [Release v0.9.1: ledger rollover, the TypeScript helper — 2026-11-10](#release-v091-ledger-rollover-the-typescript-helper--2026-11-10)
 - [Security updates for build and test tools — 2026-12-09](#security-updates-for-build-and-test-tools--2026-12-09)
 - [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
+- [Python 3.15 supported (#27) — 2027-01-01](#python-315-supported-27--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5932,3 +5933,25 @@ tools used to build, test, publish or draw the docs. Nothing in Two-Key's own co
   injection through `compat` `template`), which mermaid uses. All 28 diagrams still draw.
 - `typescript/toolcheck` (development tools only): hono 4.13.17 to 4.13.28 (low, GHSA-fchq-xxfc-3c5m, an AWS
   Lambda adapter issue), which the MCP SDK used by the tests brings in. Lint and the 36 tests pass.
+
+## Python 3.15 supported (#27) — 2027-01-01
+
+PyYAML now publishes Python 3.15 wheels (since 6.0.4, 2026-11-20), so the `yaml` and `mcp` extras install on
+3.15 from ready-made wheels on Windows, Linux, and Apple silicon Macs, with no compiler. Two-Key's own code did
+not change: the 3.15 fix it needed (the compiled-file check) has been in since 2026-10-20.
+
+- `uv.lock`: PyYAML 6.0.3 to 6.0.5, with `uv lock --upgrade-package pyyaml` and the pinned uv 0.13.5. Nothing
+  else in the lock moved.
+- CI: 3.15 is now part of the normal test matrix on Linux, macOS, and Windows, wheels only, and blocks like the
+  other versions. The separate Linux-only 3.15 job that built PyYAML from source is gone.
+- `pyproject.toml` classifiers name 3.15. `requires-python` stays `>=3.10`.
+- Docs: README, HOWTO "Platforms", PYPI, CONTRIBUTING, AGENTS.md, and the live-run coverage table say 3.10 to
+  3.15. HOWTO also notes that `cryptography` has no Intel Mac wheels since version 49, so an Intel Mac needs a
+  Rust compiler to install it, on any Python version.
+- Build and test tools, found when CI ran on this change (new advisories, nothing users install):
+  `typescript/toolcheck` minimatch override 11.0.12 to 11.0.33 (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g,
+  GHSA-x3pc-7mcg-p4r2), which also moves @isaacs/nonrecursive-glob-match to 1.1.15, and js-yaml 4.3.2 to 4.3.3
+  (high, GHSA-2xrw-5p2q-h55j), used by ESLint. Lint and the 36 tests pass. `.github/diagrams`: ws 8.23.2 to
+  8.23.4 (high, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525).
+- Checked on Linux before the push: the full suite on 3.15 with both extras and with `yaml` only (1608 tests
+  OK each), the demo on 3.15, and the suite on 3.14 with the new lock.

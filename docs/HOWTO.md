@@ -128,17 +128,16 @@ once, and there is no way back, so read
 
 ### Platforms
 
-Two-Key runs on Linux, macOS, and Windows, with Python 3.10 to 3.14; CI
+Two-Key runs on Linux, macOS, and Windows, with Python 3.10 to 3.15; CI
 runs the tests and the demo on each of those versions on all three, and a
-wheel install on all three.
+wheel install on all three. Everything the `yaml` and `mcp` extras need comes
+as a ready-made wheel on all three for 3.15 too, so no compiler is needed
+(PyYAML has shipped 3.15 wheels since 6.0.4). `requires-python` has no upper
+bound.
 
-Python 3.15 is not supported yet. The `yaml` and `mcp` extras need PyYAML,
-which publishes no 3.15 wheel yet, so pip builds it from source: that works
-where a C compiler is installed (most Linux machines) and fails on Windows and
-on a Mac without one. Use Python 3.14 until PyYAML ships 3.15 wheels. CI runs
-a 3.15 job on Linux that builds PyYAML from source, but it does not block a
-change. `requires-python` has no upper bound: a bound would not stop pip, which
-would install an older Two-Key and hit the same PyYAML build.
+On a Mac, those wheels are for Apple silicon. `cryptography` has published no
+wheels for Intel Macs since version 49, on any Python version, so on an Intel
+Mac pip builds it from source, which needs a Rust compiler.
 
 Key files (the principal key, the ledger key, the witness and capability
 keys, the fingerprint key, the head anchor, token files) must be readable
