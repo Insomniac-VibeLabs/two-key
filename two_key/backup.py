@@ -275,14 +275,8 @@ def _encrypt(role: str, payload: dict, passphrase: str, iterations: int) -> byte
     return (json.dumps(header, indent=2, sort_keys=True) + "\n").encode("ascii")
 
 
-def _decrypt(blob: bytes, passphrase: str, expect_role: str) -> dict:
-    if len(blob) > MAX_BUNDLE_BYTES:
-        raise BackupError(f"backup_too_large: bundle is over {MAX_BUNDLE_BYTES} bytes")
-    try:
-        header = loads_json(blob)
-    except StrictParseError as e:
-        raise BackupError(f"backup_refused: {e}") from None
-    header = _exact_fields(header, _HEADER_FIELDS, "bundle")
+def _check_header(header: dict, expect_role: str) -> None:
+    """Refuse a bundle of another format, version, role, or algorithm."""
     if header["format"] != FORMAT or type(header["version"]) is not int or header["version"] != BACKUP_VERSION:
         if isinstance(header["format"], str) and header["format"].startswith("two-key-concept-"):
             raise BackupError("backup_refused: bundle made by two-key-concept (before two-key 0.4.0); "
@@ -292,6 +286,17 @@ def _decrypt(blob: bytes, passphrase: str, expect_role: str) -> dict:
         raise BackupError("backup_refused: bundle role does not match the file")
     if header["alg"] != ALG:
         raise BackupError(f"backup_refused: algorithm is {str(header['alg'])[:80]!r}, not {ALG}")
+
+
+def _decrypt(blob: bytes, passphrase: str, expect_role: str) -> dict:
+    if len(blob) > MAX_BUNDLE_BYTES:
+        raise BackupError(f"backup_too_large: bundle is over {MAX_BUNDLE_BYTES} bytes")
+    try:
+        header = loads_json(blob)
+    except StrictParseError as e:
+        raise BackupError(f"backup_refused: {e}") from None
+    header = _exact_fields(header, _HEADER_FIELDS, "bundle")
+    _check_header(header, expect_role)
     kdf = _exact_fields(header["kdf"], _KDF_FIELDS, "kdf")
     enc = _exact_fields(header["enc"], _ENC_FIELDS, "enc")
     if kdf["name"] != KDF_NAME or kdf["length"] != KDF_LENGTH or enc["name"] != ENC_NAME:
@@ -741,24 +746,11 @@ def restore_backup(ledger_path, principal_path, bundles_dir, passphrases, *,
     order += [name for name in _KEY_FILES if name in files]
     if write_anchor:
         order.append(_ANCHOR)
-    pending = []
-    for name in order:
-        overwrite = ((name in _KEY_FILES and replace_ledger)
-                     or (name in _LEDGER_BODY and write_files)
-                     or (name == _ANCHOR and write_anchor))
-        path = dest[name]
-        if os.path.lexists(path):
-            if _read_named(path, name) == files[name]:
-                actions[name] = "unchanged"
-                continue
-            if key_only and name in _KEY_FILES:
-                # The ledger on disk is newer and this key is the one that opened it. Do not roll it back.
-                actions[name] = "kept"
-                continue
-            if not overwrite:
-                raise BackupError(f"backup_conflict: {path} differs from the backup and was not overwritten. "
-                                  "Move that file aside and run restore again. Do not delete head.anchor.")
-        pending.append(name)
+    overwritable = {name for name in order if (name in _KEY_FILES and replace_ledger)
+                    or (name in _LEDGER_BODY and write_files) or (name == _ANCHOR and write_anchor)}
+    pending = [name for name in order
+               if _needs_write(name, dest[name], files[name], actions, key_only=key_only,
+                               overwrite=name in overwritable)]
     if any(actions.get(name) == "kept" for name in _KEY_FILES):
         print("two-key: WARNING: a key file on disk differs from the backup and was left in place. "
               "A restore onto a newer ledger does not roll a key back. Move that file aside and run "
@@ -773,6 +765,23 @@ def restore_backup(ledger_path, principal_path, bundles_dir, passphrases, *,
     return {"ok": True, "actions": actions, "replaced_ledger": bool(replace_ledger and write_files),
             "fingerprints": fingerprints, "ledger_size": opened["ledger_size"],
             "format": FORMAT, "alg": ALG}
+
+
+def _needs_write(name: str, path, data: bytes, actions: dict, *, key_only: bool, overwrite: bool) -> bool:
+    """Whether a restore writes this file. A file left alone gets its action here; a conflict is refused."""
+    if not os.path.lexists(path):
+        return True
+    if _read_named(path, name) == data:
+        actions[name] = "unchanged"
+        return False
+    if key_only and name in _KEY_FILES:
+        # The ledger on disk is newer and this key is the one that opened it. Do not roll it back.
+        actions[name] = "kept"
+        return False
+    if not overwrite:
+        raise BackupError(f"backup_conflict: {path} differs from the backup and was not overwritten. "
+                          "Move that file aside and run restore again. Do not delete head.anchor.")
+    return True
 
 
 def _restore_plan(dest: dict, files: dict, ledger_path, *, replace_ledger: bool, witness_public_key,

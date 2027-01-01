@@ -107,30 +107,38 @@ def to_plain(value: Any, *, max_depth: int = MAX_INPUT_DEPTH, what: str = _VALUE
 
     while stack:
         item, parent, slot, level = stack.pop()
+        if isinstance(item, (Mapping, list, tuple)) and level > max_depth:
+            raise EncodingError(nested_too_deeply(what))
         if isinstance(item, Mapping):
-            if level > max_depth:
-                raise EncodingError(nested_too_deeply(what))
-            out: dict = {}
-            parent[slot] = out
-            for key, child in item.items():
-                if not isinstance(key, str):
-                    raise EncodingError("canonical object keys must be strings")
-                key = _scalar(key)
-                if key in out:
-                    raise EncodingError("duplicate object key")
-                out[key] = None
-                push(child, out, key, level + 1)
+            parent[slot] = _plain_mapping(item, level, push)
         elif isinstance(item, (list, tuple)):
-            if level > max_depth:
-                raise EncodingError(nested_too_deeply(what))
-            seq: list = []
-            parent[slot] = seq
-            for child in item:
-                seq.append(None)
-                push(child, seq, len(seq) - 1, level + 1)
+            parent[slot] = _plain_sequence(item, level, push)
         else:
             parent[slot] = _scalar(item)
     return root[0]
+
+
+def _plain_mapping(item: Mapping, level: int, push) -> dict:
+    """An empty dict for ``item``, with each child pushed to be copied into its slot."""
+    out: dict = {}
+    for key, child in item.items():
+        if not isinstance(key, str):
+            raise EncodingError("canonical object keys must be strings")
+        key = _scalar(key)
+        if key in out:
+            raise EncodingError("duplicate object key")
+        out[key] = None
+        push(child, out, key, level + 1)
+    return out
+
+
+def _plain_sequence(item: list | tuple, level: int, push) -> list:
+    """An empty list for ``item``, with each child pushed to be copied into its slot."""
+    seq: list = []
+    for child in item:
+        seq.append(None)
+        push(child, seq, len(seq) - 1, level + 1)
+    return seq
 
 
 def _check(value: Any, max_depth: int, what: str) -> None:
@@ -138,28 +146,40 @@ def _check(value: Any, max_depth: int, what: str) -> None:
     stack = [(value, 1)]
     while stack:
         item, level = stack.pop()
-        if isinstance(item, bool) or item is None or isinstance(item, str):
+        if _checked_scalar(item):
             continue
-        if isinstance(item, int):
-            if _int_too_large(item):
-                raise EncodingError(INTEGER_TOO_LARGE)
-            continue
-        if isinstance(item, float):
-            if math.isnan(item) or math.isinf(item):
-                raise EncodingError("non-finite number")
-            continue
-        if isinstance(item, (list, tuple, dict)):
-            if level > max_depth:
-                raise EncodingError(nested_too_deeply(what))
-            if isinstance(item, dict):
-                for key, child in item.items():
-                    if not isinstance(key, str):
-                        raise EncodingError("canonical object keys must be strings")
-                    stack.append((child, level + 1))
-            else:
-                stack.extend((child, level + 1) for child in item)
-            continue
-        raise EncodingError("unsupported_type")
+        if not isinstance(item, (list, tuple, dict)):
+            raise EncodingError("unsupported_type")
+        if level > max_depth:
+            raise EncodingError(nested_too_deeply(what))
+        stack.extend(_checked_children(item, level))
+
+
+def _checked_scalar(item: Any) -> bool:
+    """True for a scalar the encoding takes, False for anything else. A number it cannot take raises."""
+    if isinstance(item, bool) or item is None or isinstance(item, str):
+        return True
+    if isinstance(item, int):
+        if _int_too_large(item):
+            raise EncodingError(INTEGER_TOO_LARGE)
+        return True
+    if isinstance(item, float):
+        if math.isnan(item) or math.isinf(item):
+            raise EncodingError("non-finite number")
+        return True
+    return False
+
+
+def _checked_children(item: list | tuple | dict, level: int) -> list:
+    """A container's children, one level down. A dict's keys must be strings."""
+    if not isinstance(item, dict):
+        return [(child, level + 1) for child in item]
+    children = []
+    for key, child in item.items():
+        if not isinstance(key, str):
+            raise EncodingError("canonical object keys must be strings")
+        children.append((child, level + 1))
+    return children
 
 
 def canonical_bytes(value: Any, *, max_depth: int = MAX_DEPTH, what: str = _VALUE_IS) -> bytes:

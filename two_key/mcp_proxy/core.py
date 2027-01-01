@@ -352,22 +352,34 @@ def load_hooks(config: ProxyConfig) -> dict[str, dict[str, Callable]]:
     return out
 
 
+def _schema_holding(schema: Any, parents: list[str]) -> Any:
+    """The object schema reached through the properties ``parents``, or None where the path leaves the schema."""
+    node = schema
+    for part in parents:
+        props = node.get("properties") if isinstance(node, dict) else None
+        node = props.get(part) if isinstance(props, dict) else None
+        if not isinstance(node, dict):
+            return None
+    return node
+
+
+def _drop_property(node: Any, name: str) -> None:
+    """Remove property ``name`` from an object schema, and from its ``required`` list."""
+    if not isinstance(node, dict):
+        return
+    props = node.get("properties")
+    if isinstance(props, dict):
+        props.pop(name, None)
+    if isinstance(node.get("required"), list):
+        node["required"] = [r for r in node["required"] if r != name]
+
+
 def _hide(schema: Any, paths: Iterable[str]) -> Any:
     """``schema`` without the properties at ``paths`` (dotted), also dropped from ``required``."""
     schema = copy.deepcopy(schema)
     for path in paths:
-        node, parts = schema, path.split(".")
-        for part in parts[:-1]:
-            props = node.get("properties") if isinstance(node, dict) else None
-            node = props.get(part) if isinstance(props, dict) else None
-            if not isinstance(node, dict):
-                break
-        else:
-            props = node.get("properties") if isinstance(node, dict) else None
-            if isinstance(props, dict):
-                props.pop(parts[-1], None)
-            if isinstance(node, dict) and isinstance(node.get("required"), list):
-                node["required"] = [r for r in node["required"] if r != parts[-1]]
+        parts = path.split(".")
+        _drop_property(_schema_holding(schema, parts[:-1]), parts[-1])
     return schema
 
 

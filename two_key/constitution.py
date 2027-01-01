@@ -290,25 +290,27 @@ def _field_mappings(tool: str, mapped: Any, registry: Mapping, control_paths: li
         where = f"tool_specs.{tool}.fields.{fname}"
         if not isinstance(fname, str) or fname not in registry:
             raise ConstitutionError(f"{where}: not a declared field (add it under fields:)")
-        if entry == NOT_APPLICABLE:
-            out[fname] = NOT_APPLICABLE
-            continue
-        entry = _field_mapping(where, registry[fname], entry)
-        passes = {"encrypted": entry["encrypted"]} if "encrypted" in entry else {}
-        if "json_path" not in entry:
-            out[fname] = {"source": "caller", **passes}
-            continue
-        try:
-            path = check_path(_json_path(entry["json_path"], where), where)
-        except FieldError as e:
-            raise _field_error(e) from None
-        path = take(path, where)
-        for other in control_paths:
-            if _overlaps(path, other):
-                raise ConstitutionError(f"{where}: field path {path!r} overlaps the path {other!r}")
-        control_paths.append(path)
-        out[fname] = {"json_path": path, **({"source": "caller"} if is_caller(registry[fname]) else {}), **passes}
+        out[fname] = (NOT_APPLICABLE if entry == NOT_APPLICABLE
+                      else _one_field_mapping(where, registry[fname], entry, control_paths, take))
     return out
+
+
+def _one_field_mapping(where: str, defn: Mapping, entry: Any, control_paths: list, take) -> dict:
+    """One tool's mapping of one declared field. Adds its path, if it has one, to ``control_paths``."""
+    entry = _field_mapping(where, defn, entry)
+    passes = {"encrypted": entry["encrypted"]} if "encrypted" in entry else {}
+    if "json_path" not in entry:
+        return {"source": "caller", **passes}
+    try:
+        path = check_path(_json_path(entry["json_path"], where), where)
+    except FieldError as e:
+        raise _field_error(e) from None
+    path = take(path, where)
+    for other in control_paths:
+        if _overlaps(path, other):
+            raise ConstitutionError(f"{where}: field path {path!r} overlaps the path {other!r}")
+    control_paths.append(path)
+    return {"json_path": path, **({"source": "caller"} if is_caller(defn) else {}), **passes}
 
 
 def _tool_agents(tool: str, spec: Mapping, agents: list | None) -> dict:
@@ -672,7 +674,8 @@ def _signature_failed(public_key, message: bytes, signature) -> str:
     return "constitution signature failed"
 
 
-def verify_signed(envelope: dict, public_key) -> Constitution:
+def _envelope_format(envelope: Any) -> str:
+    """The envelope's format, one this version reads."""
     fmt = envelope.get("format") if isinstance(envelope, dict) else None
     if fmt not in (FORMAT_V1, FORMAT_V2, FORMAT_V3):
         if isinstance(fmt, str) and fmt.startswith("two-key-concept-constitution"):
@@ -680,12 +683,22 @@ def verify_signed(envelope: dict, public_key) -> Constitution:
                 "constitution signed by two-key-concept (before two-key 0.4.0); re-sign it with "
                 "two-key sign-constitution")
         raise ConstitutionSignatureError("unsupported constitution format")
+    return fmt
+
+
+def _verified_body(envelope: dict, public_key) -> dict:
+    """The signed body, once its signature checks out under ``public_key``."""
     signed = envelope.get("signed")
     if not isinstance(signed, dict):
         raise ConstitutionSignatureError("missing signed body")
     signature = envelope.get("signature") or ""
     if not verify(public_key, canonical_bytes(signed), signature):
         raise ConstitutionSignatureError(_signature_failed(public_key, canonical_bytes(signed), signature))
+    return signed
+
+
+def _check_signed_keys(fmt: str, signed: dict) -> None:
+    """Refuse a signed key the format does not have, and a v3 feature in an older format."""
     if fmt in (FORMAT_V2, FORMAT_V3):
         extra = set(signed) - (_V3_SIGNED_KEYS if fmt == FORMAT_V3 else _V2_SIGNED_KEYS)
         if extra:
@@ -696,13 +709,25 @@ def verify_signed(envelope: dict, public_key) -> Constitution:
         if fmt != FORMAT_V3:
             raise ConstitutionError("a serial needs a v3 constitution")
         validate_serial(signed["serial"])
-    roster = None
-    if "agents" in signed:
-        if fmt != FORMAT_V3:
-            raise ConstitutionError("an agent roster needs a v3 constitution")
-        roster = validate_agents(signed["agents"])
-        if roster != signed["agents"]:
-            raise ConstitutionError("agents: the signed roster is not in canonical form")
+
+
+def _signed_roster(fmt: str, signed: dict) -> Any:
+    """The signed agent roster, or None when the constitution has none."""
+    if "agents" not in signed:
+        return None
+    if fmt != FORMAT_V3:
+        raise ConstitutionError("an agent roster needs a v3 constitution")
+    roster = validate_agents(signed["agents"])
+    if roster != signed["agents"]:
+        raise ConstitutionError("agents: the signed roster is not in canonical form")
+    return roster
+
+
+def verify_signed(envelope: dict, public_key) -> Constitution:
+    fmt = _envelope_format(envelope)
+    signed = _verified_body(envelope, public_key)
+    _check_signed_keys(fmt, signed)
+    roster = _signed_roster(fmt, signed)
     prose = signed.get("prose")
     rules = signed.get("hard_rules")
     if not isinstance(prose, str) or not prose.strip():

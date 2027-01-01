@@ -172,26 +172,19 @@ def _payload_shape(entry: Mapping[str, Any], raw: Any) -> None:
     ``max_length`` bounds characters or list items. No shape means no check.
     """
     shape = entry.get("shape")
-    if not shape:
-        return
-    limit = entry.get("max_length")
+    if shape and not _shape_ok(shape, raw, entry.get("max_length")):
+        raise DeriveError("payload_shape")
+
+
+def _shape_ok(shape: Any, raw: Any, limit: Any) -> bool:
+    too_long = isinstance(limit, int) and isinstance(raw, (str, list)) and len(raw) > limit
     if shape == "string":
-        if not isinstance(raw, str) or (isinstance(limit, int) and len(raw) > limit):
-            raise DeriveError("payload_shape")
-        return
+        return isinstance(raw, str) and not too_long
     if shape == "number":
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise DeriveError("payload_shape")
-        if math.isnan(float(raw)) or math.isinf(float(raw)):
-            raise DeriveError("payload_shape")
-        return
+        return not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(float(raw))
     if shape == "list":
-        if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
-            raise DeriveError("payload_shape")
-        if isinstance(limit, int) and len(raw) > limit:
-            raise DeriveError("payload_shape")
-        return
-    raise DeriveError("payload_shape")
+        return isinstance(raw, list) and all(isinstance(item, str) for item in raw) and not too_long
+    return False
 
 
 # A domain allow entry is "@" and an ASCII hostname: labels of letters, digits, and inner hyphens, at least two.
@@ -256,54 +249,45 @@ def project_arguments(spec: Mapping[str, Any], arguments: Mapping[str, Any],
         return {}
     out: dict[str, Any] = {}
     _project_fields(out, spec, derived_fields)
-    for entry in spec.get("payload") or []:
-        if not isinstance(entry, Mapping) or not isinstance(entry.get("json_path"), str):
-            continue
-        found, raw = lookup(arguments, entry["json_path"])
-        if found:
-            _assign(out, entry["json_path"], _clone(raw))
+    for path in _json_paths(spec.get("payload") or []):
+        _copy_found(out, arguments, path, _clone)
     amount = spec.get("amount")
     if isinstance(amount, Mapping):
-        path = amount.get("json_path")
-        if isinstance(path, str):
-            found, raw = lookup(arguments, path)
-            if found:
-                _assign(out, path, _clone(raw))
-        currency_path = amount.get("currency_path")
-        if isinstance(currency_path, str):
-            found, raw = lookup(arguments, currency_path)
-            if found:
-                _assign(out, currency_path, raw.strip().casefold() if isinstance(raw, str) else _clone(raw))
-    for entry in spec.get("counterparties") or []:
-        if not isinstance(entry, Mapping) or not isinstance(entry.get("json_path"), str):
-            continue
-        path = entry["json_path"]
-        found, raw = lookup(arguments, path)
-        if not found:
-            continue
-        parties = _parties_at(raw)
-        if isinstance(raw, str):
-            _assign(out, path, parties[0])
-        else:
-            _assign(out, path, list(dict.fromkeys(parties)))
+        if isinstance(amount.get("json_path"), str):
+            _copy_found(out, arguments, amount["json_path"], _clone)
+        if isinstance(amount.get("currency_path"), str):
+            _copy_found(out, arguments, amount["currency_path"],
+                        lambda raw: raw.strip().casefold() if isinstance(raw, str) else _clone(raw))
+    for path in _json_paths(spec.get("counterparties") or []):
+        _copy_found(out, arguments, path, _canonical_parties)
     return out
+
+
+def _copy_found(out: dict, arguments: Mapping[str, Any], path: str, convert) -> None:
+    """Put ``convert`` of the value at ``path`` into ``out``, when the arguments have one there."""
+    found, raw = lookup(arguments, path)
+    if found:
+        _assign(out, path, convert(raw))
+
+
+def _canonical_parties(raw: Any) -> Any:
+    """The canonical party Path A checked: one for a string, the unique list for a list."""
+    parties = _parties_at(raw)
+    return parties[0] if isinstance(raw, str) else list(dict.fromkeys(parties))
+
+
+def _json_paths(entries: Any) -> list[str]:
+    return [e["json_path"] for e in entries if isinstance(e, Mapping) and isinstance(e.get("json_path"), str)]
 
 
 def _declared_paths(spec: Mapping[str, Any]) -> tuple[str, ...]:
     paths: list[str] = []
     amount = spec.get("amount")
     if isinstance(amount, Mapping):
-        for key in ("json_path", "currency_path"):
-            value = amount.get(key)
-            if isinstance(value, str):
-                paths.append(value)
+        paths += [amount[key] for key in ("json_path", "currency_path") if isinstance(amount.get(key), str)]
     for key in ("counterparties", "payload"):
-        for entry in spec.get(key) or []:
-            if isinstance(entry, Mapping) and isinstance(entry.get("json_path"), str):
-                paths.append(entry["json_path"])
-    for entry in (spec.get("fields") or {}).values():
-        if isinstance(entry, Mapping) and isinstance(entry.get("json_path"), str):
-            paths.append(entry["json_path"])
+        paths += _json_paths(spec.get(key) or [])
+    paths += _json_paths((spec.get("fields") or {}).values())
     return tuple(paths)
 
 
@@ -314,27 +298,26 @@ def _unmapped(arguments: Mapping[str, Any], declared: tuple[str, ...]) -> bool:
     path are walked. Lists and scalars are not walked, so a named value does
     not require a key list for every nested level.
     """
-    declared_set = set(declared)
+    return _has_unmapped(arguments, "", set(declared))
 
-    def is_prefix(path: str) -> bool:
-        needle = path + "."
-        return any(item.startswith(needle) for item in declared_set)
 
-    def walk(node: Mapping[str, Any], prefix: str) -> bool:
-        for key, value in node.items():
-            if not isinstance(key, str) or not _SEGMENT.fullmatch(key):
-                return True
-            path = f"{prefix}.{key}" if prefix else key
-            if path in declared_set:
-                continue
-            if is_prefix(path):
-                if isinstance(value, Mapping) and walk(value, path):
-                    return True
-                continue
+def _has_unmapped(node: Mapping[str, Any], prefix: str, declared: set) -> bool:
+    for key, value in node.items():
+        if not isinstance(key, str) or not _SEGMENT.fullmatch(key):
             return True
-        return False
+        path = f"{prefix}.{key}" if prefix else key
+        if path in declared:
+            continue
+        if not _is_declared_parent(path, declared):
+            return True
+        if isinstance(value, Mapping) and _has_unmapped(value, path, declared):
+            return True
+    return False
 
-    return walk(arguments, "")
+
+def _is_declared_parent(path: str, declared: set) -> bool:
+    needle = path + "."
+    return any(item.startswith(needle) for item in declared)
 
 
 MAX_DROPPED_NAMES = 64
@@ -413,6 +396,22 @@ def _check_facts(facts: Any, mapped: tuple[str, ...]) -> Mapping[str, Any]:
     return facts
 
 
+def _field_raw(name: str, entry: Mapping[str, Any], arguments: Mapping[str, Any], facts: Mapping[str, Any]) -> Any:
+    """A mapped field's raw value: from the caller's facts for a caller-supplied field, else from the bytes."""
+    if entry.get("source") != "caller":
+        found, raw = lookup(arguments, entry["json_path"])
+        if not found:
+            raise DeriveError(f"field_missing:{name}")
+        return raw
+    path = entry.get("json_path")
+    written = lookup(arguments, path)[0] if path else name in arguments
+    if written:                        # the agent wrote the fact; it is never read, and never dropped
+        raise DeriveError(f"caller_field_in_arguments:{name}")
+    if name not in facts:
+        raise DeriveError(f"field_missing:{name}")
+    return facts[name]
+
+
 def _custom_fields(spec: Mapping[str, Any], arguments: Mapping[str, Any],
                    registry: Mapping[str, Mapping[str, Any]],
                    facts: Mapping[str, Any] | None = None) -> tuple[tuple[str, Any], ...]:
@@ -423,18 +422,7 @@ def _custom_fields(spec: Mapping[str, Any], arguments: Mapping[str, Any],
     for name, entry in field_mappings(spec).items():      # a not_applicable field keeps its default
         if name not in registry:
             raise DeriveError(f"field_unreadable:{name}")
-        if entry.get("source") == "caller":
-            path = entry.get("json_path")
-            written = lookup(arguments, path)[0] if path else name in arguments
-            if written:                        # the agent wrote the fact; it is never read, and never dropped
-                raise DeriveError(f"caller_field_in_arguments:{name}")
-            if name not in facts:
-                raise DeriveError(f"field_missing:{name}")
-            raw = facts[name]
-        else:
-            found, raw = lookup(arguments, entry["json_path"])
-            if not found:
-                raise DeriveError(f"field_missing:{name}")
+        raw = _field_raw(name, entry, arguments, facts)
         try:
             values[name] = coerce_value(registry[name], raw)
         except FieldValueError as e:
@@ -442,46 +430,60 @@ def _custom_fields(spec: Mapping[str, Any], arguments: Mapping[str, Any],
     return tuple(sorted(values.items()))
 
 
-def _derive(spec: Mapping[str, Any], arguments: Mapping[str, Any],
-            registry: Mapping[str, Mapping[str, Any]], facts: Mapping[str, Any] | None = None) -> Derived:
-    if not isinstance(arguments, Mapping):
-        raise DeriveError("arguments_not_object")
-    amount_spec = spec.get("amount")
-    amount: float | None = None
-    if amount_spec:
-        found, raw = lookup(arguments, amount_spec["json_path"])
-        if not found:
-            raise DeriveError("amount_missing")
-        if amount_spec["unit"] == "cents":
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                raise DeriveError("amount_unreadable")
-            if isinstance(raw, float) and (math.isnan(raw) or math.isinf(raw) or not raw.is_integer()):
-                raise DeriveError("amount_unreadable")
-            cents = int(raw)
-            if cents < 0 or cents > int(MAX_AMOUNT_USD * 100):
-                raise DeriveError("amount_unreadable")
-            amount = cents / 100.0
-        else:
-            amount = _cents(raw) / 100.0
-        if math.isnan(amount) or math.isinf(amount) or amount > MAX_AMOUNT_USD:
-            raise DeriveError("amount_unreadable")
-        currency_path = amount_spec.get("currency_path")
-        if currency_path:
-            seen, currency = lookup(arguments, currency_path)
-            if not seen or not isinstance(currency, str) or currency.strip().casefold() != "usd":
-                raise DeriveError("amount_unit_rejected")
+def _derived_amount(amount_spec: Mapping[str, Any], arguments: Mapping[str, Any]) -> float:
+    """The amount in dollars at the spec's path, checked against its unit, the cap, and the currency."""
+    found, raw = lookup(arguments, amount_spec["json_path"])
+    if not found:
+        raise DeriveError("amount_missing")
+    amount = _whole_cents(raw) / 100.0 if amount_spec["unit"] == "cents" else _cents(raw) / 100.0
+    if math.isnan(amount) or math.isinf(amount) or amount > MAX_AMOUNT_USD:
+        raise DeriveError("amount_unreadable")
+    currency_path = amount_spec.get("currency_path")
+    if currency_path:
+        seen, currency = lookup(arguments, currency_path)
+        if not seen or not isinstance(currency, str) or currency.strip().casefold() != "usd":
+            raise DeriveError("amount_unit_rejected")
+    return amount
+
+
+def _whole_cents(raw: Any) -> int:
+    """An amount written in cents: a whole, non-negative number no larger than the cap."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise DeriveError("amount_unreadable")
+    if isinstance(raw, float) and (math.isnan(raw) or math.isinf(raw) or not raw.is_integer()):
+        raise DeriveError("amount_unreadable")
+    cents = int(raw)
+    if cents < 0 or cents > int(MAX_AMOUNT_USD * 100):
+        raise DeriveError("amount_unreadable")
+    return cents
+
+
+def _derived_parties(spec: Mapping[str, Any], arguments: Mapping[str, Any]) -> list[str]:
     parties: list[str] = []
     for entry in spec.get("counterparties") or []:
         found, raw = lookup(arguments, entry["json_path"])
         if not found:
             raise DeriveError("counterparty_missing")
         parties.extend(_parties_at(raw))
+    return parties
+
+
+def _check_payload_shapes(spec: Mapping[str, Any], arguments: Mapping[str, Any]) -> None:
     for entry in spec.get("payload") or []:
-        if not isinstance(entry, Mapping) or not entry.get("shape"):
-            continue
-        found, raw = lookup(arguments, entry["json_path"])
-        if found:
-            _payload_shape(entry, raw)
+        if isinstance(entry, Mapping) and entry.get("shape"):
+            found, raw = lookup(arguments, entry["json_path"])
+            if found:
+                _payload_shape(entry, raw)
+
+
+def _derive(spec: Mapping[str, Any], arguments: Mapping[str, Any],
+            registry: Mapping[str, Mapping[str, Any]], facts: Mapping[str, Any] | None = None) -> Derived:
+    if not isinstance(arguments, Mapping):
+        raise DeriveError("arguments_not_object")
+    amount_spec = spec.get("amount")
+    amount = _derived_amount(amount_spec, arguments) if amount_spec else None
+    parties = _derived_parties(spec, arguments)
+    _check_payload_shapes(spec, arguments)
     custom = _custom_fields(spec, arguments, registry, facts) if registry else ()
     if not registry and facts:
         _check_facts(facts, ())                # a fact for a constitution with no fields at all
