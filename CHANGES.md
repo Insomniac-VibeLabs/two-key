@@ -6015,6 +6015,8 @@ constants.
 - Marked `NOSONAR`, with the reason on the line: `identity.compare`'s deprecated
   `allow_same_model_distinct_tenant` (kept so older callers still work) and `quorum._bind`'s return type
   (`dataclasses.replace` returns a `Ballot`).
+- `quorum._tally` returns the same three values (passed, reason, counted) on every path; SonarCloud flagged the
+  mixed two- and three-value returns on PR #46 (python:S8495). The results are the same.
 - `tests/live/sabotage.py`: two patches follow the code they weaken (the history digest line moved, and the
   missing-ballot patch counts abstentions from the ballots it now has in scope).
 - Checked: the full suite with and without the `mcp` extra (1659 tests OK each), every sabotage patch still

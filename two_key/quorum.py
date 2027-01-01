@@ -605,13 +605,13 @@ def _refused_before_judges(judges: Sequence[Judge], policy: QuorumPolicy, secret
 
 
 def _tally(judges: Sequence[Judge], ballots: list[Ballot], responding: list[Ballot], policy: QuorumPolicy,
-           k_floor: int, agent_session: str | None, agent_makers: frozenset[str]) -> tuple:
-    """``(passed, reason)``, or ``(False, reason, False)`` for a deny that does not count the votes."""
+           k_floor: int, agent_session: str | None, agent_makers: frozenset[str]) -> tuple[bool, str, bool]:
+    """``(passed, reason, counted)``: ``counted`` is False for a deny that does not count the votes."""
     if any(getattr(j, "is_cloud", lambda: False)() for j in judges) and not agent_session:
-        return False, "cloud_judge_session_required"
+        return False, "cloud_judge_session_required", True
     cloud_error = next((b.error for b in ballots if (b.error or "").startswith("cloud_judge_")), None)
     if cloud_error is not None:
-        return False, cloud_error
+        return False, cloud_error, True
     # Availability floor K (min_responding): below it, deny WITHOUT counting.
     if len(responding) < k_floor:
         return False, f"insufficient_responses:{len(responding)}<{k_floor}", False
@@ -624,19 +624,21 @@ def _tally(judges: Sequence[Judge], ballots: list[Ballot], responding: list[Ball
     return _vote(pairs, responding, policy, agent_makers)
 
 
-def _vote(pairs: list, responding: list[Ballot], policy: QuorumPolicy, agent_makers: frozenset[str]) -> tuple:
-    """``(passed, reason)`` from the responding ballots: providers, yes votes, and the local and maker floors."""
+def _vote(pairs: list, responding: list[Ballot], policy: QuorumPolicy,
+          agent_makers: frozenset[str]) -> tuple[bool, str, bool]:
+    """``(passed, reason, True)`` from the responding ballots: providers, yes votes, and the local and maker
+    floors. The votes are always counted here."""
     providers = {unicodedata.normalize("NFKC", str(b.provider)).strip().casefold() for b in responding}
     if len(providers) < policy.min_distinct_providers:
-        return False, f"insufficient_distinct_providers:{len(providers)}<{policy.min_distinct_providers}"
+        return False, f"insufficient_distinct_providers:{len(providers)}<{policy.min_distinct_providers}", True
     yes = sum(1 for b in responding if b.vote == "yes")
     if yes < policy.required_yes:
-        return False, f"insufficient_yes:{yes}<{policy.required_yes}"
+        return False, f"insufficient_yes:{yes}<{policy.required_yes}", True
     if policy.require_local_yes and not any(b.vote == "yes" and _local(j) for j, b in pairs):
-        return False, "local_judge_required"
+        return False, "local_judge_required", True
     if policy.require_other_maker and not any(b.vote == "yes" and other_maker(j, agent_makers) for j, b in pairs):
-        return False, "other_maker_yes_required"
-    return True, "quorum_pass"
+        return False, "other_maker_yes_required", True
+    return True, "quorum_pass", True
 
 
 # The class of a ballot's error, for the ledger (0.8.0): a fixed set, never the error text, which can quote an
