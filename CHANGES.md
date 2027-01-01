@@ -5948,5 +5948,10 @@ not change: the 3.15 fix it needed (the compiled-file check) has been in since 2
 - Docs: README, HOWTO "Platforms", PYPI, CONTRIBUTING, AGENTS.md, and the live-run coverage table say 3.10 to
   3.15. HOWTO also notes that `cryptography` has no Intel Mac wheels since version 49, so an Intel Mac needs a
   Rust compiler to install it, on any Python version.
+- Build and test tools, found when CI ran on this change (new advisories, nothing users install):
+  `typescript/toolcheck` minimatch override 11.0.12 to 11.0.33 (GHSA-p9q2-3w37-w9wr, GHSA-69rp-mmxg-f33g,
+  GHSA-x3pc-7mcg-p4r2), which also moves @isaacs/nonrecursive-glob-match to 1.1.15, and js-yaml 4.3.2 to 4.3.3
+  (high, GHSA-2xrw-5p2q-h55j), used by ESLint. Lint and the 36 tests pass. `.github/diagrams`: ws 8.23.2 to
+  8.23.4 (high, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525).
 - Checked on Linux before the push: the full suite on 3.15 with both extras and with `yaml` only (1608 tests
   OK each), the demo on 3.15, and the suite on 3.14 with the new lock.
