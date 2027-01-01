@@ -126,9 +126,9 @@ class Selection(unittest.TestCase):
     def test_refusals(self):
         with self.assertRaisesRegex(ProxyConfigError, "upstream_duplicate_tool"):
             select_tools([UPSTREAM[0], UPSTREAM[0]], SPECS, {})
+        policies = {"a": ToolPolicy(upstream_name="x"), "b": ToolPolicy(upstream_name="x")}
         with self.assertRaisesRegex(ProxyConfigError, "upstream_name_collision"):
-            select_tools(UPSTREAM, {"a": {}, "b": {}}, {"a": ToolPolicy(upstream_name="x"),
-                                                        "b": ToolPolicy(upstream_name="x")})
+            select_tools(UPSTREAM, {"a": {}, "b": {}}, policies)
 
     def test_digest_covers_what_the_agent_sees(self):
         base = select_tools(UPSTREAM, SPECS, {}).digest
@@ -289,8 +289,9 @@ class Calls(unittest.TestCase):
 
     def test_unsigned_tools_entry_is_refused(self):
         tk = two_key(self.tmp)
+        proxy_cfg = config(tools={"wire_money": {}})
         with self.assertRaisesRegex(ProxyConfigError, r"tools: \['wire_money'\] are not tools in the signed"):
-            check_tools_signed(config(tools={"wire_money": {}}), tk)
+            check_tools_signed(proxy_cfg, tk)
 
 
 
@@ -362,8 +363,9 @@ class Facts(unittest.TestCase):
     def test_hook_refusals(self):
         with self.assertRaisesRegex(ProxyConfigError, r"no fact hook for caller-supplied field\(s\) \['po_matched'\]"):
             self.core({})
+        proxy_cfg = config(tools={"pay_vendor": {"facts": {"po_matched": {"hook": "no_such_module_tk:fn"}}}})
         with self.assertRaisesRegex(ProxyConfigError, "cannot import 'no_such_module_tk:fn'"):
-            load_hooks(config(tools={"pay_vendor": {"facts": {"po_matched": {"hook": "no_such_module_tk:fn"}}}}))
+            load_hooks(proxy_cfg)
         self.assertTrue(callable(load_hooks(config(tools={"pay_vendor": {
             "facts": {"po_matched": {"hook": "os.path:isabs"}}}}))["pay_vendor"]["po_matched"]))
         for bad in ({"po_matched": "mod:fn"}, {"po_matched": {"hook": "not a hook"}}, {"Bad": {"hook": "a:b"}}):

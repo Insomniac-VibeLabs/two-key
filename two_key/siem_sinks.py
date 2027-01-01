@@ -280,6 +280,31 @@ class SyslogSink:
             self._drop(graceful=True)
 
 
+NDJSON = "application/x-ndjson"
+
+
+def _webhook_url(url: Any) -> Any:
+    """The parsed webhook URL: http or https, a host, and no user or password in it."""
+    parsed = urlparse(url) if isinstance(url, str) else None
+    if parsed is None or parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise SiemConfigError("siem.sinks[].url: expected https://host/path (http:// is plaintext)")
+    if parsed.username or parsed.password:
+        raise SiemConfigError("siem.sinks[].url: no user or password in the URL; use auth_value_file")
+    return parsed
+
+
+def _webhook_auth(auth_header: str | None, auth_value_file: Path | str | None) -> tuple:
+    """The header name and value a webhook sends, or (None, None). The value comes from an owner-only file."""
+    header = _printable(auth_header, "siem.sinks[].auth_header", 64) if auth_header is not None else None
+    value = (read_secret_file(auth_value_file, "siem.sinks[].auth_value_file")
+             if auth_value_file is not None else None)
+    if header is None and value is not None:
+        header = "Authorization"
+    if header is not None and value is None:
+        raise SiemConfigError("siem.sinks[].auth_value_file: required with auth_header")
+    return header, value
+
+
 class WebhookSink:
     """An HTTPS collector that takes a batch of events as one POST, one event per line.
 
@@ -292,12 +317,8 @@ class WebhookSink:
                  hmac_key_file: Path | str | None = None, ca_file: Path | str | None = None,
                  cert_file: Path | str | None = None, key_file: Path | str | None = None,
                  timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS, batch_max: int = DEFAULT_BATCH_MAX,
-                 label: str | None = None, content_type: str = "application/x-ndjson"):
-        parsed = urlparse(url) if isinstance(url, str) else None
-        if parsed is None or parsed.scheme not in ("https", "http") or not parsed.hostname:
-            raise SiemConfigError("siem.sinks[].url: expected https://host/path (http:// is plaintext)")
-        if parsed.username or parsed.password:
-            raise SiemConfigError("siem.sinks[].url: no user or password in the URL; use auth_value_file")
+                 label: str | None = None, content_type: str = NDJSON):
+        parsed = _webhook_url(url)
         self.url = url
         self.host = parsed.hostname
         self.plaintext = parsed.scheme == "http"
@@ -309,14 +330,7 @@ class WebhookSink:
         self.batch_max = _bounded_int(batch_max, "siem.sinks[].batch_max", 1, 1000)
         self.label = label or f"webhook:{self.host}:{self.port}"
         self.content_type = content_type
-        self.auth_header = (_printable(auth_header, "siem.sinks[].auth_header", 64)
-                            if auth_header is not None else None)
-        self._auth_value = (read_secret_file(auth_value_file, "siem.sinks[].auth_value_file")
-                            if auth_value_file is not None else None)
-        if self.auth_header is None and self._auth_value is not None:
-            self.auth_header = "Authorization"
-        if self.auth_header is not None and self._auth_value is None:
-            raise SiemConfigError("siem.sinks[].auth_value_file: required with auth_header")
+        self.auth_header, self._auth_value = _webhook_auth(auth_header, auth_value_file)
         self._hmac_key = (read_secret_file(hmac_key_file, "siem.sinks[].hmac_key_file").encode("utf-8")
                           if hmac_key_file is not None else None)
         self._context = (None if self.plaintext else
@@ -445,7 +459,7 @@ def _paths(item: Mapping[str, Any], base: Path, names: Iterable[str]) -> dict:
     return out
 
 
-def sink_from_config(item: Any, base: Path, index: int = 0, content_type: str = "application/x-ndjson"):
+def sink_from_config(item: Any, base: Path, index: int = 0, content_type: str = NDJSON):
     """One ``siem.sinks[]`` entry. A relative path is relative to the config file's directory."""
     item = _sink_mapping(item, index)
     settings = {k: v for k, v in item.items() if k not in ("type", "ca_file", "cert_file", "key_file",
@@ -490,7 +504,7 @@ def siem_from_config(data: Mapping[str, Any], base: Path | str = ".") -> SiemCon
     for name in ("flush_seconds", "refused_token_interval_seconds"):
         if name in data:
             settings[name] = _timeout(data[name])
-    renderer_type = "application/x-ndjson" if settings.get("format", "json") == "json" else "text/plain"
+    renderer_type = NDJSON if settings.get("format", "json") == "json" else "text/plain"
     sinks = tuple(sink_from_config(item, base, index, renderer_type)
                   for index, item in enumerate(data["sinks"]))
     return SiemConfig(sinks=sinks, **settings)

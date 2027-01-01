@@ -81,7 +81,9 @@ class OpenAICompatibleJudge(LLMJudge):
         elif fmt == "json_object":
             body["response_format"] = {"type": "json_object"}
         host = self._host()
-        effort = self.reasoning_effort if self.reasoning_effort is not None else ("low" if host == "api.x.ai" else None)
+        effort = self.reasoning_effort
+        if effort is None and host == "api.x.ai":
+            effort = "low"
         if effort:
             body["reasoning_effort"] = effort
         if host == "api.openai.com":

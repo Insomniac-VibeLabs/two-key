@@ -47,8 +47,9 @@ class LegacyFiles(unittest.TestCase):
     def test_concept_constitution_is_refused_with_advice(self):
         env = sign_constitution("Searching is fine.", RULES, self.key, SPECS)
         env["format"] = "two-key-concept-constitution-v1"
+        public = self.key.public_key()
         with self.assertRaisesRegex(ConstitutionSignatureError, "two-key-concept.*re-sign"):
-            verify_signed(env, self.key.public_key())
+            verify_signed(env, public)
 
     def _ledger(self):
         path = Path(self.tmp.name, "ledger")
@@ -73,8 +74,9 @@ class LegacyFiles(unittest.TestCase):
         payload = {"format": backup.PAYLOAD_FORMAT, "version": backup.BACKUP_VERSION, "role": "witness"}
         bundle = json.loads(backup._encrypt("witness", payload, "a long test passphrase", backup.MIN_ITERATIONS))
         bundle["format"] = "two-key-concept-key-backup/1"
+        data = json.dumps(bundle).encode("ascii")
         with self.assertRaisesRegex(BackupError, "two-key-concept.*new backup"):
-            backup._decrypt(json.dumps(bundle).encode("ascii"), "a long test passphrase", "witness")
+            backup._decrypt(data, "a long test passphrase", "witness")
 
 
 if __name__ == "__main__":

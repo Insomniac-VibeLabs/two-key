@@ -241,8 +241,9 @@ class AtStart(Fixture):
 
     @NO_RUNTIME
     def test_high_assurance_does_not_take_warn(self, _):
+        quorum = self.high()
         with self.assertRaisesRegex(TwoKeyConfigError, "high_assurance refuses .* remove on_writable_paths: warn"):
-            self.start(judges=HIGH, quorum=self.high(), on_writable_paths="warn")
+            self.start(judges=HIGH, quorum=quorum, on_writable_paths="warn")
 
     @NO_RUNTIME
     def test_bad_settings(self, _):

@@ -135,33 +135,42 @@ def check_event(ledger: Any, obj: Mapping[str, Any], number: int) -> dict | None
     if seq < 0 or seq >= ledger.size():
         return {"line": number, "seq": seq, "problem": "not in the ledger"}
     entry = ledger.entries[seq]
+    problem = _envelope_problem(obj, entry) or _fields_problem(obj, entry)
+    return None if problem is None else {"line": number, "seq": seq, **problem}
+
+
+def _envelope_problem(obj: Mapping[str, Any], entry: Any) -> dict | None:
+    """What is wrong with the event's envelope, or None."""
     if obj.get("entry_hash") != entry.entry_hash:
-        return {"line": number, "seq": seq, "problem": "entry_hash does not match the ledger"}
+        return {"problem": "entry_hash does not match the ledger"}
     if obj.get("kind") != entry.kind:
-        return {"line": number, "seq": seq, "problem": "kind does not match the ledger"}
+        return {"problem": "kind does not match the ledger"}
     # The rest of the envelope, which the ledger also decides (live run 8x, C49/C58/C83). ``sent_at`` is
     # the only part no ledger can give back: it is checked for shape here, and against the summary below.
     ledger_side = event_for(entry)
     for name, want in (("prev", ledger_side.prev), ("severity", ledger_side.severity)):
         if obj.get(name) != want:
-            return {"line": number, "seq": seq, "problem": f"{name} does not match the ledger",
-                    "found": obj.get(name), "expected": want}
+            return {"problem": f"{name} does not match the ledger", "found": obj.get(name), "expected": want}
     for name in ("replay", "truncated"):
         if name in obj and obj[name] is not True:
-            return {"line": number, "seq": seq, "problem": f"{name} is written only when it is true"}
+            return {"problem": f"{name} is written only when it is true"}
     if obj.get("ledgered") is not True:
-        return {"line": number, "seq": seq, "problem": "ledgered is not true for an event in the ledger"}
+        return {"problem": "ledgered is not true for an event in the ledger"}
     if not isinstance(obj.get("sent_at"), str) or not TIMESTAMP.fullmatch(obj["sent_at"]):
-        return {"line": number, "seq": seq, "problem": "sent_at is not a timestamp"}
+        return {"problem": "sent_at is not a timestamp"}
+    return None
+
+
+def _fields_problem(obj: Mapping[str, Any], entry: Any) -> dict | None:
+    """Which allowlisted fields differ from what the ledger entry gives, or None."""
     expected = project(entry.kind, entry.body)
     got = {k: v for k, v in obj.items() if k not in ENVELOPE}
     if obj.get("truncated") is True:
         extra = {k: v for k, v in got.items() if k not in expected or expected[k] != v}
-        return None if not extra else {"line": number, "seq": seq, "problem": "fields were changed",
-                                       "fields": sorted(extra)}
+        return None if not extra else {"problem": "fields were changed", "fields": sorted(extra)}
     if got != expected:
         changed = sorted(set(got) ^ set(expected)) or sorted(k for k in got if got[k] != expected[k])
-        return {"line": number, "seq": seq, "problem": "fields were changed", "fields": changed}
+        return {"problem": "fields were changed", "fields": changed}
     return None
 
 

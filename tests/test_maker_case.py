@@ -99,10 +99,12 @@ class OldNames(unittest.TestCase):
         self.assertIsNone(heterogeneity_shortfall(judges, POLICY))
 
     def test_config_refuses_old_keys(self):
+        judge_config = {"judges": [judge_spec("a", vendor="openai")]}
         with self.assertRaisesRegex(JudgeConfigError, r"unknown key\(s\) \['vendor'\]"):
-            load_config({"judges": [judge_spec("a", vendor="openai")]})
+            load_config(judge_config)
+        judge_config = {"judges": [judge_spec("a")], "quorum": {"min_vendors": 1}}
         with self.assertRaisesRegex(JudgeConfigError, r"unknown quorum keys \['min_vendors'\]"):
-            load_config({"judges": [judge_spec("a")], "quorum": {"min_vendors": 1}})
+            load_config(judge_config)
 
     def test_config_new_keys(self):
         cfg = {"judges": [judge_spec("a", maker="openai"), judge_spec("b", maker="openai")],

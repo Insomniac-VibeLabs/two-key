@@ -207,6 +207,7 @@ SPDX-License-Identifier: Apache-2.0
 - [Security updates for build and test tools — 2026-12-09](#security-updates-for-build-and-test-tools--2026-12-09)
 - [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
 - [Python 3.15 supported (#27) — 2027-01-01](#python-315-supported-27--2027-01-01)
+- [SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01](#sonarcloud-findings-part-1-tests-and-lower-risk-modules--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5955,3 +5956,33 @@ not change: the 3.15 fix it needed (the compiled-file check) has been in since 2
   8.23.4 (high, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525).
 - Checked on Linux before the push: the full suite on 3.15 with both extras and with `yaml` only (1608 tests
   OK each), the demo on 3.15, and the suite on 3.14 with the new lock.
+
+## SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01
+
+No change in behaviour. SonarCloud listed 206 open maintainability findings on `main`, 155 of them rated
+Medium or higher, all from October. Stephan's rule that Medium and High findings block a release covers them,
+so they are cleared before 0.9.2. This first part fixes every one in the tests and the ones in modules outside
+authorization, tokens, the gateway, the ledger, and judge identity. The rest wait for Stephan's review.
+
+- Tests (84): each exception test now has only one call that can raise (python:S5778). Keys, ledgers,
+  constitutions, and other arguments are built before the `with self.assertRaises` block, so a failure while
+  building them no longer passes as the expected error. `test_missing_witness_refuses_checkpoint` now checks
+  `append` and `checkpoint` separately: `append` already refused, so `checkpoint` was never reached. An unused
+  helper is gone, two shared helpers are private (`_bundles`, `_scans`), three patches use `return_value`, and
+  one `assertEqual` has its arguments the usual way round.
+- `siem.py`: the `sha256:` prefix is one constant, and the check that a size, digest, or omitted flag has the
+  right shape is one helper instead of three identical branches.
+- `siem_export.check_event` is split into an envelope check and a field check, with the same problems reported
+  in the same order.
+- `siem_sinks.WebhookSink`: the URL and auth-header checks are helpers, and the NDJSON content type is one
+  constant.
+- `backup.py`: the ledger file names (`ledger.key`, `fingerprint.key`, `entries.jsonl`, `head.json`,
+  `keywrap.json`, `head.anchor`) are constants, like the key file names already were.
+- `cli.py`: `two-key authorize` reads the agent session, the arguments and facts, and the action claim in three
+  helpers; the demo names its recipient once.
+- `judges/config.py`: `build_credential` and `build_judge` check the config in helpers first.
+- `judges/openai_compat.py`: the reasoning-effort default is a plain `if`, not a nested conditional.
+- `mcp_proxy/sdk.py`: `on_list_tools` stays `async` because the MCP SDK awaits its handlers (a false positive,
+  marked `NOSONAR` with that reason).
+- Checked before the push: the full suite with and without the `mcp` extra (1659 tests OK each), bandit (no
+  Medium or High), and pyflakes (nothing new).

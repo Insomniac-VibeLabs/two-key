@@ -250,9 +250,13 @@ class HeldCredential(EnvVars):
                                 {"search": {"irreversible": False, "data_class_floor": "public"}})
         judge = OllamaJudge("o", "ollama", "qwen2.5:7b", "http://localhost:11434", StaticToken("agent-key"))
         with tempfile.TemporaryDirectory() as tmp:
+            ledger = Ledger(Path(tmp, "ledger"), key)
+            public = key.public_key()
+            constitution = verify_signed(env, key.public_key())
+            quorum = QuorumPolicy(required_yes=1)
             with self.assertRaisesRegex(TwoKeyConfigError, "judge_matches_agent:"):
-                TwoKey(Ledger(Path(tmp, "ledger"), key), key.public_key(), verify_signed(env, key.public_key()),
-                       [judge], private_key=key, quorum=QuorumPolicy(required_yes=1), monitored_agent=a)
+                TwoKey(ledger, public, constitution,
+                       [judge], private_key=key, quorum=quorum, monitored_agent=a)
 
     def test_call_time_check_includes_a_key_never_sent(self):
         j = OllamaJudge("o", "ollama", "qwen2.5:7b", "http://localhost:11434", StaticToken("agent-key"))
@@ -281,10 +285,12 @@ class Basic(EnvVars):
         self.assertEqual(BasicAuthCredential("BA_USER", "BA_PASS").get_token(), "alice:s3cret")
         self.assertNotIn("s3cret", repr(BasicAuthCredential("BA_USER", "BA_PASS")))
         self.setenv(BA_USER="al:ice")
+        credential = BasicAuthCredential("BA_USER", "BA_PASS")
         with self.assertRaisesRegex(CredentialError, "must not contain ':'"):
-            BasicAuthCredential("BA_USER", "BA_PASS").get_token()
+            credential.get_token()
+        credential = BasicAuthCredential("BA_USER", "BA_MISSING")
         with self.assertRaisesRegex(CredentialError, "BA_MISSING is not set"):
-            BasicAuthCredential("BA_USER", "BA_MISSING").get_token()
+            credential.get_token()
 
     def test_a_password_pair_is_fingerprinted_with_pbkdf2_and_a_token_with_hmac(self):
         from two_key.identity import password_fingerprint
@@ -303,8 +309,9 @@ class Basic(EnvVars):
             judge_identity(basic, None)
         decl = {"id": "a", "model": "m", "provider": "x", "base_url": "https://h.example/v1",
                 "username_env": "BA_USER", "password_env": "BA_PASS"}
+        declaration = AgentDeclaration.from_mapping(decl)
         with self.assertRaisesRegex(IdentityError, "fingerprint_key_required"):
-            AgentDeclaration.from_mapping(decl).resolve()
+            declaration.resolve()
         self.assertEqual(AgentDeclaration.from_mapping(decl).resolve(fp_key=FP).credentials, {fp})
 
     def test_any_credential_sent_as_basic_is_a_pair(self):
@@ -414,8 +421,9 @@ class Basic(EnvVars):
                ({**base, "username_env": "BA_USER", "password_env": "BA_UNSET"}, "BA_UNSET is not set")]
         for decl, pattern in bad:
             with self.subTest(pattern=pattern):
+                declaration = AgentDeclaration.from_mapping(decl)
                 with self.assertRaisesRegex(IdentityError, pattern):
-                    AgentDeclaration.from_mapping(decl).resolve(fp_key=FP)
+                    declaration.resolve(fp_key=FP)
 
     def test_monitored_agent_https_only(self):
         self.setenv(BA_USER="alice", BA_PASS="s3cret")
@@ -547,9 +555,13 @@ class EndToEnd(EnvVars):
             same = OpenAICompatibleJudge("s", "x", "gpt-4o-mini", url, StaticToken("shared-session"),
                                          transport=transport)
             with self.subTest(url=url), tempfile.TemporaryDirectory() as tmp:
+                ledger = Ledger(Path(tmp, "ledger"), key)
+                public = key.public_key()
+                constitution = verify_signed(env, key.public_key())
+                quorum = QuorumPolicy(required_yes=1)
                 with self.assertRaisesRegex(TwoKeyConfigError, "judge_matches_agent: .*the same credential"):
-                    TwoKey(Ledger(Path(tmp, "ledger"), key), key.public_key(), verify_signed(env, key.public_key()),
-                           [same], private_key=key, quorum=QuorumPolicy(required_yes=1), monitored_agent=agent)
+                    TwoKey(ledger, public, constitution,
+                           [same], private_key=key, quorum=quorum, monitored_agent=agent)
         # The agent is declared with the wrong key (or at the wrong address), so the judge starts. At call time
         # it presents the agent's real session: it abstains without a call, wherever it connects.
         self.setenv(E2E_AGENT_KEY="declared-key")

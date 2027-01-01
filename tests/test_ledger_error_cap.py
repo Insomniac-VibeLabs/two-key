@@ -353,8 +353,9 @@ class CredentialErrorTypeName(unittest.TestCase):
         from two_key.judges.credentials import CallbackTokenProvider, CredentialError
 
         cls = type(self.HUGE, (RuntimeError,), {})
+        provider = CallbackTokenProvider(self._raiser(cls))
         with self.assertRaises(CredentialError) as cm:
-            CallbackTokenProvider(self._raiser(cls)).get_token()
+            provider.get_token()
         msg = str(cm.exception)
         label = msg.removeprefix("token callback failed: ")
         self.assertLessEqual(len(label), MAX_TYPE_TAG_CHARS)
@@ -372,8 +373,9 @@ class CredentialErrorTypeName(unittest.TestCase):
             def get_token(self):
                 raise cls("nope")
 
+        bad = Bad()
         with self.assertRaises(IdentityError) as cm:
-            _secret_from(Bad())
+            _secret_from(bad)
         msg = str(cm.exception)
         self.assertNotIn(self.HUGE, msg)
         self.assertIn("(" + "C" * MAX_TYPE_TAG_CHARS + ")", msg)
@@ -383,11 +385,13 @@ class CredentialErrorTypeName(unittest.TestCase):
         from two_key.identity import IdentityError, _secret_from
         from two_key.judges.credentials import CallbackTokenProvider, CredentialError
 
+        provider = CallbackTokenProvider(self._raiser(ValueError))
         with self.assertRaises(CredentialError) as cm:
-            CallbackTokenProvider(self._raiser(ValueError)).get_token()
+            provider.get_token()
         self.assertEqual(str(cm.exception), "token callback failed: ValueError")
+        provider = CallbackTokenProvider(self._raiser(ValueError))
         with self.assertRaises(IdentityError) as cm:
-            _secret_from(CallbackTokenProvider(self._raiser(ValueError)))
+            _secret_from(provider)
         self.assertIn("(CredentialError)", str(cm.exception))
 
     def test_llm_credential_abstain_is_capped(self):

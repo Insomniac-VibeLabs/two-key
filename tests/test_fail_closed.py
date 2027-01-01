@@ -130,8 +130,10 @@ class StartupRefusals(unittest.TestCase):
 
     def test_no_hard_deadline(self):
         with tempfile.TemporaryDirectory() as tmp:
+            judges = [FixedJudge("a", "yes")]
+            quorum = QuorumPolicy(required_yes=1, timeout_seconds=None)
             with self.assertRaisesRegex(TwoKeyConfigError, "^Path B needs a hard deadline"):
-                engine(tmp, [FixedJudge("a", "yes")], QuorumPolicy(required_yes=1, timeout_seconds=None))
+                engine(tmp, judges, quorum)
         with self.assertRaisesRegex(JudgeConfigError, r"timeout_seconds must be a positive number \(a hard deadline\)"):
             load_config({"judges": [{"id": "l", "type": "ollama", "model": "m"}],
                          "quorum": {"required_yes": 1, "timeout_seconds": None}})

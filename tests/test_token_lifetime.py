@@ -69,8 +69,10 @@ class Lifetime(unittest.TestCase):
         now = int(self.clock.t)
         for fields in ({"iat": now}, {"exp": now + 10}, {"iat": "x", "exp": now + 10},
                        {"iat": now, "exp": now}, {"iat": now, "exp": now - 1}, {"iat": None, "exp": None}):
+            verifier = self.issuer.verifier()
+            token = forge(self.issuer, dict(BASE, **fields))
             with self.assertRaisesRegex(TokenError, "malformed_token"):
-                self.issuer.verifier().verify(forge(self.issuer, dict(BASE, **fields)))
+                verifier.verify(token)
 
     def test_bad_max_ttl(self):
         for bad in (0, -1, True, 1.5):
@@ -104,10 +106,13 @@ class GatewayAndTwoKey(unittest.TestCase):
             long = forge(tk.issuer, dict(BASE, iat=now, exp=now + 61))
             self.assertEqual(gw.invoke(long, "search", {}).reason, "ttl_too_long")
             for bad in (0, -5, True, 2.5, float("nan"), float("inf"), float("-inf"), 301, 10**12, "60", None):
+                public = key.public_key()
+                judges = [FixedJudge("a", "yes")]
+                quorum = QuorumPolicy(required_yes=1)
                 with self.assertRaisesRegex(TwoKeyConfigError, "^ttl_out_of_range: ttl_seconds must be an "
                                                                "integer from 1 to 300", msg=repr(bad)):
-                    TwoKey(tk.ledger, key.public_key(), tk.constitution, [FixedJudge("a", "yes")], private_key=key,
-                           quorum=QuorumPolicy(required_yes=1), allow_test_doubles=True,
+                    TwoKey(tk.ledger, public, tk.constitution, judges, private_key=key,
+                           quorum=quorum, allow_test_doubles=True,
                            monitored_agent=TEST_AGENT, ttl_seconds=bad)
 
 
@@ -121,8 +126,10 @@ class TtlBounds(unittest.TestCase):
         key = generate_private_key()
         self.assertEqual(CapabilityIssuer(key, max_ttl_seconds=MAX_TTL_SECONDS).max_ttl_seconds, 300)
         for bad in (float("nan"), float("inf"), 301, 0, True, 1.0):
+            public = key.public_key()
             with self.assertRaisesRegex(ValueError, "max_ttl_seconds must be an integer from 1 to 300", msg=repr(bad)):
-                CapabilityVerifier(key.public_key(), max_ttl_seconds=bad)
+                CapabilityVerifier(public, max_ttl_seconds=bad)
+            issuer = CapabilityIssuer(key)
             with self.assertRaisesRegex(ValueError, "ttl_seconds must be an integer from 1 to 300", msg=repr(bad)):
-                CapabilityIssuer(key).issue(tool="t", arguments={}, ledger_root="r", ledger_size=1,
+                issuer.issue(tool="t", arguments={}, ledger_root="r", ledger_size=1,
                                             bytecode_hash="b", nl_hash="n", ttl_seconds=bad)

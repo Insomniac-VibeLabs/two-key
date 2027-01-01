@@ -634,10 +634,15 @@ class Configuration(Base):
                     specs["lookup"]["fields"] = {"scan": {"source": "caller"} if caller else {"json_path": "s"}}
                 env = sign_constitution("p", [{"id": "tools", "allow_only_tools": ["lookup"]}], key, specs,
                                         fields=fields or None)
+                ledger = Ledger(self.dir / f"l-{name}", key)
+                public = key.public_key()
+                constitution = verify_signed(env, key.public_key())
+                judges = [FixedJudge("a", "yes")]
+                scanner = Scanner(Fixed())
                 with quiet(), self.assertRaisesRegex(TwoKeyConfigError, reason):
-                    TwoKey(Ledger(self.dir / f"l-{name}", key), key.public_key(), verify_signed(env, key.public_key()),
-                           [FixedJudge("a", "yes")], allow_test_doubles=True, monitored_agent=TEST_AGENT,
-                           scanner=Scanner(Fixed()))
+                    TwoKey(ledger, public, constitution,
+                           judges, allow_test_doubles=True, monitored_agent=TEST_AGENT,
+                           scanner=scanner)
 
     def test_files_must_belong_to_a_scanned_tool_and_a_payload_path(self):
         with self.assertRaisesRegex(TwoKeyConfigError, "not scanned"):
@@ -654,24 +659,28 @@ class Configuration(Base):
                {"path": "x", "kind": "path", "folder": "relative", "max_bytes": 1},
                {"path": "x", "folder": "/tmp", "max_bytes": 1}, {"path": "x", "extra": 1, "max_bytes": 1}, "x"]
         for item in bad:
+            scan_engine = Fixed()
             with self.subTest(item=item), self.assertRaises(ScanConfigError):
-                Scanner(Fixed(), files={"t": [item]})
+                Scanner(scan_engine, files={"t": [item]})
         sizes = {"required": [{"path": "x"}, {"path": "x", "kind": "path", "folder": folder}],
                  "a whole number": [{"path": "x", "max_bytes": v} for v in (0, -1, True, 1.5, "10")],
                  "a path file": [{"path": "x", "kind": "path", "folder": folder, "max_bytes": 100 * 1024 * 1024 + 1}],
                  "takes a path": [{"path": "x", "kind": k, "max_bytes": 196609} for k in ("base64", "base64url")]}
         for message, items in sizes.items():
             for item in items:
+                scan_engine = Fixed()
                 with self.subTest(item=item), self.assertRaisesRegex(ScanConfigError, message):
-                    Scanner(Fixed(), files={"t": [item]})
+                    Scanner(scan_engine, files={"t": [item]})
         for item in ({"path": "x", "max_bytes": 196608},
                      {"path": "x", "kind": "path", "folder": folder, "max_bytes": 100 * 1024 * 1024}):
             self.assertEqual(Scanner(Fixed(), files={"t": [item]}).files["t"][0].max_bytes, item["max_bytes"])
         for kw in ({"timeout_seconds": 0}, {"timeout_seconds": True}, {"field": "Bad"}):
+            scan_engine = Fixed()
             with self.subTest(kw=kw), self.assertRaises(ScanConfigError):
-                Scanner(Fixed(), **kw)
+                Scanner(scan_engine, **kw)
+        scan_engine = Fixed()
         with self.assertRaises(TypeError):         # replaced by max_bytes on each file
-            Scanner(Fixed(), max_file_bytes=10)  # skipcq: PYL-E1123 - test only
+            Scanner(scan_engine, max_file_bytes=10)  # skipcq: PYL-E1123 - test only
         with self.assertRaises(ScanConfigError):
             Scanner(object())
         self.assertEqual(FileArg("a[].b").key_path(), "a.b")

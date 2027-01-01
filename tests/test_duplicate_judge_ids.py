@@ -39,9 +39,13 @@ class DuplicateJudgeIds(unittest.TestCase):
             env = sign_constitution("c", [{"id": "t", "allow_only_tools": ["search"]}], key,
                                     {"search": {"irreversible": False, "data_class_floor": "public"}})
             for judges in (dup(), [FixedJudge("", "yes")]):
+                ledger = Ledger(Path(tmp, "ledger"), key)
+                public = key.public_key()
+                constitution = verify_signed(env, key.public_key())
+                quorum = QuorumPolicy(required_yes=1)
                 with self.assertRaises(TwoKeyConfigError) as raised:
-                    TwoKey(Ledger(Path(tmp, "ledger"), key), key.public_key(), verify_signed(env, key.public_key()), judges,
-                           private_key=key, quorum=QuorumPolicy(required_yes=1), allow_test_doubles=True, monitored_agent=TEST_AGENT)
+                    TwoKey(ledger, public, constitution, judges,
+                           private_key=key, quorum=quorum, allow_test_doubles=True, monitored_agent=TEST_AGENT)
                 self.assertTrue(str(raised.exception).startswith("duplicate_judge_id:"))
 
     def test_config_loader_refuses(self):

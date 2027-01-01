@@ -249,8 +249,9 @@ class ProblemFTests(unittest.TestCase):
             "signature": sign(key, canonical_bytes(signed)),
             "fingerprint": fingerprint(key.public_key()),
         }
+        public = key.public_key()
         with self.assertRaises(ConstitutionError):
-            verify_signed(envelope, key.public_key())
+            verify_signed(envelope, public)
         with tempfile.TemporaryDirectory() as tmp:
             rules_path = Path(tmp, "rules.yaml")
             prose_path = Path(tmp, "prose.md")

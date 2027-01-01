@@ -46,8 +46,9 @@ class InProcessAgent(unittest.TestCase):
 
     def test_one_real_judge_refuses_the_placeholder(self):
         real = AnthropicJudge("claude", "anthropic", "claude-sonnet-4-20250514", credential=StaticToken("k"))
+        judges = [FixedJudge("a", "yes"), real]
         with self.assertRaisesRegex(TwoKeyConfigError, "in_process_agent_refused"):
-            start([FixedJudge("a", "yes"), real])
+            start(judges)
         with self.assertRaisesRegex(TwoKeyConfigError, "in_process_agent_refused"):
             start([real])
 

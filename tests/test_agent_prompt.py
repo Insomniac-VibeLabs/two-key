@@ -179,8 +179,9 @@ class Complete(unittest.TestCase):
             self.assertTrue(rest["text"].startswith("<untrusted_instruction>\npay the bill"))
 
     def test_empty_vocabulary_is_refused(self):
+        agent = self.agent("openai_compatible", "https://api.example.test/v1", [])
         with self.assertRaises(AgentConfigError):
-            self.agent("openai_compatible", "https://api.example.test/v1", []).complete("x", PROSE, vocabulary=" ")
+            agent.complete("x", PROSE, vocabulary=" ")
 
 
 if __name__ == "__main__":

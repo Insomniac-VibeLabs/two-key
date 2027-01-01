@@ -921,8 +921,10 @@ class Signed(Deployment):
         ledger = self.ledger()
         ledger.append("constitution_loaded", {"digest": running.digest, "serial": running.serial})
         ledger.checkpoint()
+        key_path = str(self.key)
+        confirm = self.confirm()
         with self.assertRaisesRegex(ConfigChangeError, "constitution_rollback: .*config set"):
-            quiet(config_set.undo, self.proxy, key_path=str(self.key), confirm=self.confirm(), confirm_weaker=True,
+            quiet(config_set.undo, self.proxy, key_path=key_path, confirm=confirm, confirm_weaker=True,
                   environ={})
         self.assertEqual(verify_signed(load_envelope(self.dir / "constitution.signed.json"), public).serial, 2)
 

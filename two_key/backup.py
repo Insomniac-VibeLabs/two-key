@@ -82,16 +82,22 @@ _PRINCIPAL = "principal.pem"
 _CAPABILITY = "capability.pem"
 _STAMP = "stamp.pem"
 _WITNESS = "witness.pem"
+_LEDGER_KEY = "ledger.key"
+_FINGERPRINT_KEY = "fingerprint.key"
+_ENTRIES = "entries.jsonl"
+_HEAD = "head.json"
+_KEYWRAP = "keywrap.json"
+_ANCHOR = "head.anchor"
 _ROLE_FILES = {
     "principal": {_PRINCIPAL: ("pem", _KEY), _CAPABILITY: ("pem", _KEY), _STAMP: ("pem", _KEY)},
     "witness": {_WITNESS: ("pem", _KEY)},
     "ledger": {
-        "ledger.key": ("raw", "raw-32"),
-        "fingerprint.key": ("raw", "raw-32"),
-        "entries.jsonl": ("bytes", "ledger-file"),
-        "head.json": ("bytes", "ledger-file"),
-        "keywrap.json": ("bytes", "ledger-file"),
-        "head.anchor": ("bytes", "head-anchor"),
+        _LEDGER_KEY: ("raw", "raw-32"),
+        _FINGERPRINT_KEY: ("raw", "raw-32"),
+        _ENTRIES: ("bytes", "ledger-file"),
+        _HEAD: ("bytes", "ledger-file"),
+        _KEYWRAP: ("bytes", "ledger-file"),
+        _ANCHOR: ("bytes", "head-anchor"),
     },
 }
 # Present only where the deployment has it: the stamp key exists once a signed tool turns the tool check on.
@@ -192,7 +198,7 @@ def _read_file(path: Path, limit: int, *, secret: bool = True) -> bytes:
 
 # The ledger creates these two as ciphertext without forcing mode 0600. Everything else in a
 # bundle is a key, the wrapped data key, the anchor, or a bundle file, and those stay 0600.
-_LOOSE_FILES = {"entries.jsonl", "head.json"}
+_LOOSE_FILES = {_ENTRIES, _HEAD}
 
 
 def _read_named(path: Path, name: str) -> bytes:
@@ -420,12 +426,12 @@ def _ledger_layout(root: Path):
         _CAPABILITY: ledger.parent / f"{ledger.name}.capability" / _CAPABILITY,
         _STAMP: ledger.parent / f"{ledger.name}.capability" / _STAMP,
         _WITNESS: ledger.parent / f"{ledger.name}.witness" / _WITNESS,
-        "ledger.key": ledger.parent / f"{ledger.name}.ledger-key" / "ledger.key",
-        "fingerprint.key": ledger.parent / f"{ledger.name}.ledger-key" / "fingerprint.key",
-        "entries.jsonl": ledger / "entries.jsonl",
-        "head.json": ledger / "head.json",
-        "keywrap.json": ledger / "keywrap.json",
-        "head.anchor": ledger.parent / f"{ledger.name}.ledger-key" / "head.anchor",
+        _LEDGER_KEY: ledger.parent / f"{ledger.name}.ledger-key" / _LEDGER_KEY,
+        _FINGERPRINT_KEY: ledger.parent / f"{ledger.name}.ledger-key" / _FINGERPRINT_KEY,
+        _ENTRIES: ledger / _ENTRIES,
+        _HEAD: ledger / _HEAD,
+        _KEYWRAP: ledger / _KEYWRAP,
+        _ANCHOR: ledger.parent / f"{ledger.name}.ledger-key" / _ANCHOR,
     }
 
 
@@ -550,12 +556,12 @@ def _fingerprints_of(bundles: dict, key_passphrase: Passphrase = None) -> dict:
         "capability": capability_key_fingerprint(capability.public_key()),
         **({"stamp": key_fingerprint(_load_pem(stamp, _STAMP).public_key())} if stamp is not None else {}),
         "witness": witness_key_fingerprint(public_raw(witness.public_key())),
-        "ledger_key": bundles["ledger"]["fingerprints"]["ledger.key"],
-        "fingerprint_key": bundles["ledger"]["fingerprints"]["fingerprint.key"],
+        "ledger_key": bundles["ledger"]["fingerprints"][_LEDGER_KEY],
+        "fingerprint_key": bundles["ledger"]["fingerprints"][_FINGERPRINT_KEY],
     }
 
 
-def _open_staged(root: Path, *, witness_public_key=None, anchor_name: str = "head.anchor",
+def _open_staged(root: Path, *, witness_public_key=None, anchor_name: str = _ANCHOR,
                  require_anchor: bool = True, key_passphrase: Passphrase = None) -> dict:
     """Open the staged ledger and check the pins. The stage is disposable.
 
@@ -566,17 +572,17 @@ def _open_staged(root: Path, *, witness_public_key=None, anchor_name: str = "hea
     from .ledger import Ledger, LedgerError
 
     layout = _ledger_layout(root)
-    anchor_before = layout["head.anchor"].read_bytes() if require_anchor else None
+    anchor_before = layout[_ANCHOR].read_bytes() if require_anchor else None
     try:
         principal = load_private_key_file(layout[_PRINCIPAL], key_passphrase)
     except ValueError as e:
         raise BackupError(f"backup_rejected: {e}") from None
     try:
         ledger = Ledger(layout["ledger"], principal, witness_public_key=witness_public_key,
-                        anchor_path=layout["head.anchor"])
+                        anchor_path=layout[_ANCHOR])
     except LedgerError as e:
         raise BackupError(f"backup_rejected: {e}") from None
-    if require_anchor and layout["head.anchor"].read_bytes() != anchor_before:
+    if require_anchor and layout[_ANCHOR].read_bytes() != anchor_before:
         raise BackupError("backup_rejected: head.anchor is not from the same moment as the ledger")
     try:
         cap = open_capability_key(ledger, principal.public_key())
@@ -636,7 +642,7 @@ def verify_backup(bundles_dir, passphrases, *, witness_public_key=None, key_pass
 def _destination_paths(ledger_path, principal_path, anchor_path) -> dict:
     ledger_path = Path(ledger_path)
     anchor = Path(anchor_path) if anchor_path else (
-        ledger_path.parent / f"{ledger_path.name}.ledger-key" / "head.anchor")
+        ledger_path.parent / f"{ledger_path.name}.ledger-key" / _ANCHOR)
     ledger_abs = ledger_path.resolve()
     anchor_abs = anchor.resolve()
     if anchor_abs == ledger_abs or ledger_abs in anchor_abs.parents:
@@ -646,12 +652,12 @@ def _destination_paths(ledger_path, principal_path, anchor_path) -> dict:
         _CAPABILITY: ledger_path.parent / f"{ledger_path.name}.capability" / _CAPABILITY,
         _STAMP: ledger_path.parent / f"{ledger_path.name}.capability" / _STAMP,
         _WITNESS: ledger_path.parent / f"{ledger_path.name}.witness" / _WITNESS,
-        "ledger.key": ledger_path.parent / f"{ledger_path.name}.ledger-key" / "ledger.key",
-        "fingerprint.key": ledger_path.parent / f"{ledger_path.name}.ledger-key" / "fingerprint.key",
-        "entries.jsonl": ledger_path / "entries.jsonl",
-        "head.json": ledger_path / "head.json",
-        "keywrap.json": ledger_path / "keywrap.json",
-        "head.anchor": anchor,
+        _LEDGER_KEY: ledger_path.parent / f"{ledger_path.name}.ledger-key" / _LEDGER_KEY,
+        _FINGERPRINT_KEY: ledger_path.parent / f"{ledger_path.name}.ledger-key" / _FINGERPRINT_KEY,
+        _ENTRIES: ledger_path / _ENTRIES,
+        _HEAD: ledger_path / _HEAD,
+        _KEYWRAP: ledger_path / _KEYWRAP,
+        _ANCHOR: anchor,
     }
 
 
@@ -684,8 +690,8 @@ def _install(path: Path, data: bytes, *, overwrite: bool, name: str) -> str:
     return "created"
 
 
-_LEDGER_BODY = ("entries.jsonl", "head.json", "keywrap.json")
-_KEY_FILES = (_PRINCIPAL, _CAPABILITY, _STAMP, _WITNESS, "ledger.key", "fingerprint.key")
+_LEDGER_BODY = (_ENTRIES, _HEAD, _KEYWRAP)
+_KEY_FILES = (_PRINCIPAL, _CAPABILITY, _STAMP, _WITNESS, _LEDGER_KEY, _FINGERPRINT_KEY)
 # Public halves restored beside their keys when missing: tool-key trust reads them for a checking tool.
 _PUBLIC_FILES = {_CAPABILITY: "capability.pub.pem", _STAMP: "stamp.pub.pem"}
 
@@ -734,12 +740,12 @@ def restore_backup(ledger_path, principal_path, bundles_dir, passphrases, *,
     order = list(_LEDGER_BODY) if write_files else []
     order += [name for name in _KEY_FILES if name in files]
     if write_anchor:
-        order.append("head.anchor")
+        order.append(_ANCHOR)
     pending = []
     for name in order:
         overwrite = ((name in _KEY_FILES and replace_ledger)
                      or (name in _LEDGER_BODY and write_files)
-                     or (name == "head.anchor" and write_anchor))
+                     or (name == _ANCHOR and write_anchor))
         path = dest[name]
         if os.path.lexists(path):
             if _read_named(path, name) == files[name]:
@@ -774,7 +780,7 @@ def _restore_plan(dest: dict, files: dict, ledger_path, *, replace_ledger: bool,
     """``(write_files, write_anchor, key_only)``: what a restore writes, decided before anything is written."""
     files_differ = any(_exists_differs(dest[name], files[name], name) for name in _LEDGER_BODY)
     files_missing = any(not os.path.lexists(dest[name]) for name in _LEDGER_BODY)
-    anchor_differs = _exists_differs(dest["head.anchor"], files["head.anchor"], "head.anchor")
+    anchor_differs = _exists_differs(dest[_ANCHOR], files[_ANCHOR], _ANCHOR)
     if files_differ or (files_missing and anchor_differs):
         if replace_ledger:
             _replace_warning(ledger_path, files_differ=files_differ, files_missing=files_missing)
@@ -789,7 +795,7 @@ def _restore_plan(dest: dict, files: dict, ledger_path, *, replace_ledger: bool,
     if files_missing:
         return True, True, False
     # The ledger bytes are the backup's bytes. Put that moment's anchor back. Do not delete it.
-    anchor_missing = not os.path.lexists(dest["head.anchor"])
+    anchor_missing = not os.path.lexists(dest[_ANCHOR])
     return False, anchor_missing or anchor_differs, False
 
 
@@ -863,14 +869,14 @@ def _preflight_live(dest: dict, files: dict, *, witness_public_key, key_passphra
     with tempfile.TemporaryDirectory(prefix="two-key-live-") as tmp:
         root = Path(tmp)
         layout = _ledger_layout(root)
-        for name in ("entries.jsonl", "head.json", "keywrap.json"):
+        for name in (_ENTRIES, _HEAD, _KEYWRAP):
             data = _read_named(dest[name], name)
             layout[name].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             _write_new(layout[name], data)
-        anchor_present = os.path.lexists(dest["head.anchor"])
+        anchor_present = os.path.lexists(dest[_ANCHOR])
         if anchor_present:
-            layout["head.anchor"].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            _write_new(layout["head.anchor"], _read_named(dest["head.anchor"], "head.anchor"))
+            layout[_ANCHOR].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_new(layout[_ANCHOR], _read_named(dest[_ANCHOR], _ANCHOR))
         for name in _KEY_FILES:
             if os.path.lexists(dest[name]):
                 data = _read_named(dest[name], name)
@@ -1005,12 +1011,12 @@ def _snapshot_files(ledger, principal_path) -> dict:
         },
         "witness": {_WITNESS: _read_file(ledger.witness_path, MAX_BUNDLE_BYTES)},
         "ledger": {
-            "ledger.key": _read_file(ledger.ledger_key_path, MAX_BUNDLE_BYTES),
-            "fingerprint.key": _read_file(fp_path, MAX_BUNDLE_BYTES),
-            "entries.jsonl": _read_named(ledger.entries_path, "entries.jsonl"),
-            "head.json": _read_named(ledger.head_path, "head.json"),
-            "keywrap.json": _read_named(ledger.wrap_path, "keywrap.json"),
-            "head.anchor": anchor,
+            _LEDGER_KEY: _read_file(ledger.ledger_key_path, MAX_BUNDLE_BYTES),
+            _FINGERPRINT_KEY: _read_file(fp_path, MAX_BUNDLE_BYTES),
+            _ENTRIES: _read_named(ledger.entries_path, _ENTRIES),
+            _HEAD: _read_named(ledger.head_path, _HEAD),
+            _KEYWRAP: _read_named(ledger.wrap_path, _KEYWRAP),
+            _ANCHOR: anchor,
         },
     }
 
