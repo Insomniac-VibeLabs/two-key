@@ -218,6 +218,16 @@ def urllib_transport(url: str, headers: dict, body: dict, timeout: float) -> dic
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
+def _judge_url(base_url: str, allow_insecure_http: bool) -> Any:
+    """The parsed judge endpoint: http(s) with a host, and plain HTTP only to loopback unless allowed."""
+    u = urlparse(base_url)
+    if u.scheme not in ("https", "http") or not u.hostname:
+        raise ValueError(f"invalid base_url {base_url!r}")
+    if u.scheme == "http" and u.hostname not in LOOPBACK and not allow_insecure_http:
+        raise ValueError(f"refusing plain-HTTP judge endpoint {base_url!r} (set allow_insecure_http for LAN)")
+    return u
+
+
 class LLMJudge(Judge):
     """Base class. Subclasses implement ``_request`` and ``_extract_text``."""
 
@@ -232,24 +242,14 @@ class LLMJudge(Judge):
                  receives_proposal: bool = False):
         if not judge_id or not model or not base_url:
             raise ValueError("judge_id, model and base_url are required")
-        u = urlparse(base_url)
-        if u.scheme not in ("https", "http") or not u.hostname:
-            raise ValueError(f"invalid base_url {base_url!r}")
-        if u.scheme == "http" and u.hostname not in LOOPBACK and not allow_insecure_http:
-            raise ValueError(f"refusing plain-HTTP judge endpoint {base_url!r} (set allow_insecure_http for LAN)")
+        u = _judge_url(base_url, allow_insecure_http)
         self.judge_id, self.provider, self.model = judge_id, provider, model
         self.base_url = base_url.rstrip("/")
         self.credential = credential or NoCredential()
         self.timeout = timeout
         self.transport = transport or pooled_transport
         self.auth_header = auth_header or self.default_auth_header
-        basic = getattr(self.credential, "kind", None) == "basic"
-        if basic or self.auth_header == "basic":
-            if not basic or auth_header not in (None, "basic"):
-                raise ValueError("auth_header basic goes only with auth type basic (username_env and password_env)")
-            if u.scheme != "https":
-                raise ValueError(f"refusing a username and password over plain HTTP {base_url!r}; use https")
-            self.auth_header = "basic"
+        self._check_basic(auth_header, u.scheme, base_url)
         if maker:
             self.maker = maker
         if local_weights is not None:
@@ -259,6 +259,17 @@ class LLMJudge(Judge):
         self.ballot_key = ballot_key
         self.ballot_key_env = ballot_key_env
         self.receives_proposal = bool(receives_proposal)
+
+    def _check_basic(self, auth_header: str | None, scheme: str, base_url: str) -> None:
+        """A username and password go only with auth type basic, and only over HTTPS."""
+        basic = getattr(self.credential, "kind", None) == "basic"
+        if not basic and self.auth_header != "basic":
+            return
+        if not basic or auth_header not in (None, "basic"):
+            raise ValueError("auth_header basic goes only with auth type basic (username_env and password_env)")
+        if scheme != "https":
+            raise ValueError(f"refusing a username and password over plain HTTP {base_url!r}; use https")
+        self.auth_header = "basic"
 
     # -- hooks -------------------------------------------------------------
     def _request(self, system: str, user: str) -> tuple[str, dict]:
@@ -312,17 +323,49 @@ class LLMJudge(Judge):
             headers = self._auth_headers()
         except (CredentialError, NotImplementedError, ValueError) as e:
             return self.abstain(cap_ledger_text(f"credential: {e}"))
+        problem = self._session_problem(headers, agent_session)
+        if problem is not None:
+            return self.abstain(problem)
+        if self.is_cloud():
+            # Two-Key's own call id. It is not a session at the provider.
+            headers["X-Two-Key-Judge-Session"] = str(uuid.uuid4())
+        url, body = self._ballot_request(constitution_text, action, proposal, binding if echo else None)
+        resp, problem = self._post(url, headers, body)
+        if problem is None:
+            text, parsed, problem = self._read_ballot(resp, echo)
+        if problem is None:
+            problem = self._ballot_mac_problem(text)
+        if problem is not None:
+            return self.abstain(problem)
+        consistent, conf, why, echoed = parsed
+        if echoed is not None:
+            return Ballot(self.judge_id, self.provider, "yes" if consistent else "no", conf, why,
+                          action_hash=echoed["action_hash"], constitution_hash=echoed["constitution_hash"],
+                          binding="echo")
+        return Ballot(self.judge_id, self.provider, "yes" if consistent else "no", conf, why)
+
+    def _ballot_request(self, constitution_text: str, action: Action, proposal: str, echoed_binding) -> tuple:
+        """(url, body) asking for a ballot; with ``echoed_binding``, the judge is asked to echo it."""
+        echo = echoed_binding is not None
+        system = (SYSTEM_PROMPT + (HISTORY_INSTRUCTION if getattr(action, "history", None) else "")
+                  + (ECHO_INSTRUCTION if echo else ""))
+        return self._request(system, build_user_prompt(constitution_text, action, proposal,
+                                                       dict(echoed_binding) if echo else None))
+
+    def _session_problem(self, headers: dict, agent_session: Any) -> str | None:
+        """Why this judge must abstain before it is called: no session for a cloud judge, or a credential it would
+        present that is the agent's session or the configured agent credential."""
         if agent_session is None or isinstance(agent_session, str):
             sessions = {agent_session} if agent_session else set()
         elif (isinstance(agent_session, (list, tuple, set, frozenset))
               and all(isinstance(s, str) for s in agent_session)):
             sessions = set(agent_session)
         else:   # bytes or another type would silently skip the check below, so fail closed
-            return self.abstain("agent_session must be a string")
+            return "agent_session must be a string"
         sessions = {s.strip() for s in sessions}   # as for fingerprints
         sessions.discard("")
         if self.is_cloud() and not sessions:
-            return self.abstain("cloud_judge_session_required")
+            return "cloud_judge_session_required"
         # The configured agent credential is compared here too. It is not part of ``sessions``:
         # a missing caller session still denies above, and the value is not sent to the model.
         held = _CONFIGURED_SECRETS.get()
@@ -330,57 +373,55 @@ class LLMJudge(Judge):
         try:
             tokens = tokens_from_headers(self, headers, include_unsent=bool(compare))
         except (CredentialError, NotImplementedError, ValueError) as e:
-            return self.abstain(cap_ledger_text(f"credential: {e}"))
+            return cap_ledger_text(f"credential: {e}")
         if any(token and token.strip() in compare for token in tokens):
-            return self.abstain("cloud_judge_reused_agent_session")
-        if self.is_cloud():
-            # Two-Key's own call id. It is not a session at the provider.
-            headers["X-Two-Key-Judge-Session"] = str(uuid.uuid4())
-        system = (SYSTEM_PROMPT + (HISTORY_INSTRUCTION if getattr(action, "history", None) else "")
-                  + (ECHO_INSTRUCTION if echo else ""))
-        url, body = self._request(system, build_user_prompt(constitution_text, action, proposal,
-                                                            dict(binding) if echo else None))
+            return "cloud_judge_reused_agent_session"
+        return None
+
+    def _post(self, url: str, headers: dict, body: dict) -> tuple[Any, str | None]:
+        """(response, None), or (None, why). A 400 is tried once more without the optional request fields, within
+        the same timeout."""
         started = time.monotonic()
         try:
-            resp = self.transport(url, headers, body, self.timeout)
+            return self.transport(url, headers, body, self.timeout), None
         except urllib.error.HTTPError as e:
             relaxed = self._deoptimize(body) if e.code == 400 else None
             remaining = self.timeout - (time.monotonic() - started)
             if relaxed is None or relaxed == body or remaining <= 0:
-                return self.abstain(f"http {e.code}")
+                return None, f"http {e.code}"
             try:
-                resp = self.transport(url, headers, relaxed, remaining)
+                return self.transport(url, headers, relaxed, remaining), None
             except urllib.error.HTTPError as e2:
-                return self.abstain(f"http {e2.code}")
+                return None, f"http {e2.code}"
             except Exception as e2:
-                return self.abstain(f"transport: {type_tag(e2)}")
+                return None, f"transport: {type_tag(e2)}"
         except Exception as e:
-            return self.abstain(f"transport: {type_tag(e)}")
+            return None, f"transport: {type_tag(e)}"
+
+    def _read_ballot(self, resp: Any, echo: bool) -> tuple[str | None, Any, str | None]:
+        """(text, parsed ballot, None), or (None, None, why)."""
         try:
             text = self._extract_text(resp)
-            parsed = parse_ballot_strict(text, echo=echo)
+            return text, parse_ballot_strict(text, echo=echo), None
         except MalformedBallot as e:
-            return self.abstain(f"malformed_ballot: {e}")
+            return None, None, f"malformed_ballot: {e}"
         except Exception as e:
-            return self.abstain(f"malformed_response: {type_tag(e)}")
+            return None, None, f"malformed_response: {type_tag(e)}"
+
+    def _ballot_mac_problem(self, text: str) -> str | None:
+        """Why the ballot's MAC does not check out under the judge's ballot key, or None (also with no key)."""
         ballot_key = self.ballot_key
         if self.ballot_key_env:
             import os
             ballot_key = os.environ.get(self.ballot_key_env)
             if not ballot_key:
-                return self.abstain(f"ballot_key_env {self.ballot_key_env} is not set")
-        if ballot_key:
-            from hashlib import sha256
-            import hmac
-            raw = text.strip()
-            body, _, mac = raw.rpartition(',"ballot_mac":"')
-            good = mac.endswith('"}') and hmac.compare_digest(
-                mac[:-2], hmac.new(ballot_key.encode(), (body + "}").encode(), sha256).hexdigest())
-            if not good:
-                return self.abstain("ballot_mac_mismatch")
-        consistent, conf, why, echoed = parsed
-        if echoed is not None:
-            return Ballot(self.judge_id, self.provider, "yes" if consistent else "no", conf, why,
-                          action_hash=echoed["action_hash"], constitution_hash=echoed["constitution_hash"],
-                          binding="echo")
-        return Ballot(self.judge_id, self.provider, "yes" if consistent else "no", conf, why)
+                return f"ballot_key_env {self.ballot_key_env} is not set"
+        if not ballot_key:
+            return None
+        from hashlib import sha256
+        import hmac
+        raw = text.strip()
+        body, _, mac = raw.rpartition(',"ballot_mac":"')
+        good = mac.endswith('"}') and hmac.compare_digest(
+            mac[:-2], hmac.new(ballot_key.encode(), (body + "}").encode(), sha256).hexdigest())
+        return None if good else "ballot_mac_mismatch"
