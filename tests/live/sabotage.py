@@ -32,7 +32,7 @@ PATCHES = {
         "file": "quorum.py",
         "edits": [("    if len(responding) < k_floor:\n", "    if False:\n"),
                   ("    yes = sum(1 for b in responding if b.vote == \"yes\")\n    if yes < policy.required_yes:",
-                   "    yes = sum(1 for b in responding if b.vote == \"yes\") + abstain\n"
+                   "    yes = sum(1 for b in responding if b.vote == \"yes\") + len(pairs) - len(responding)\n"
                    "    if yes < policy.required_yes:")],
         "what": "a judge that is down or returns a malformed ballot counts as a yes",
     },
