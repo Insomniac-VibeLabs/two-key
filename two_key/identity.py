@@ -512,45 +512,48 @@ def resolve_upstream_info(base_url: str, model: str) -> tuple[frozenset[str], st
     u = urlparse(base_url or "")
     host = (u.hostname or "").lower().rstrip(".")
     maker = model_maker(model)
-    up: set[str] = set()
     if u.scheme == IN_PROCESS:
         return frozenset({f"{IN_PROCESS}:{host}"}), None, "endpoint"
     router = _router(host)
-    bare, prefixed = _bare(model)
-    by: str | None = None
-    if host in _DIRECT_HOSTS:
-        up.add(_maker_upstream(_DIRECT_HOSTS[host]))
-        if maker:
-            up.add(_maker_upstream(maker, bare))
-        by = "endpoint"
-    elif router == "azure-openai":
-        up.add(_maker_upstream("openai"))        # deployment names are free text; the maker is OpenAI
-        by = "endpoint"
-    elif router is not None:
-        if maker:
-            up.add(_maker_upstream(maker, bare))
-            by = "model_prefix"
-    elif host in _INFERENCE_HOSTS:
-        up.add(endpoint_key(base_url))
-        if maker:
-            up.add(_maker_upstream(maker, bare))
-        by = "endpoint"
-    elif host_is_local(host):
-        if maker or model_is_cloud(model):
-            up.add(endpoint_key(base_url))
-            if maker:
-                up.add(_maker_upstream(maker, bare))
-            if model_is_cloud(model):
-                up.add(_OLLAMA_CLOUD)             # an Ollama cloud model, proxied by the local daemon
-            by = "model_prefix"
-        # otherwise unresolved: a local proxy (LiteLLM and the like) can route an alias to anything
-    else:
-        if prefixed:                             # LiteLLM-style provider/model id on an unrecognized host
-            up.add(_maker_upstream(prefixed, bare))
-            by = "model_prefix"
-        # otherwise unresolved: an unrecognized host may be a router to anything
+    up, by = _host_upstreams(host, router, base_url, model, maker, _bare(model))
     up = {normalize_upstream(x) for x in up}
     return frozenset(up), router, (by if up else None)
+
+
+def _with_maker(up: set[str], maker: str | None, bare: str) -> set[str]:
+    if maker:
+        up.add(_maker_upstream(maker, bare))
+    return up
+
+
+def _host_upstreams(host: str, router: str | None, base_url: str, model: str, maker: str | None,
+                    bare_prefixed: tuple) -> tuple[set[str], str | None]:
+    """(upstreams, resolved_by) for an endpoint that is not in-process, before normalizing."""
+    bare, prefixed = bare_prefixed
+    if host in _DIRECT_HOSTS:
+        return _with_maker({_maker_upstream(_DIRECT_HOSTS[host])}, maker, bare), "endpoint"
+    if router == "azure-openai":
+        return {_maker_upstream("openai")}, "endpoint"   # deployment names are free text; the maker is OpenAI
+    if router is not None:
+        return (_with_maker(set(), maker, bare), "model_prefix") if maker else (set(), None)
+    if host in _INFERENCE_HOSTS:
+        return _with_maker({endpoint_key(base_url)}, maker, bare), "endpoint"
+    if host_is_local(host):
+        return _local_upstreams(base_url, model, maker, bare)
+    if prefixed:                             # LiteLLM-style provider/model id on an unrecognized host
+        return {_maker_upstream(prefixed, bare)}, "model_prefix"
+    return set(), None                       # unresolved: an unrecognized host may be a router to anything
+
+
+def _local_upstreams(base_url: str, model: str, maker: str | None, bare: str) -> tuple[set[str], str | None]:
+    """A loopback or private endpoint: resolved only by a model that names its maker or an Ollama cloud model."""
+    cloud = model_is_cloud(model)
+    if not maker and not cloud:
+        return set(), None       # unresolved: a local proxy (LiteLLM and the like) can route an alias to anything
+    up = _with_maker({endpoint_key(base_url)}, maker, bare)
+    if cloud:
+        up.add(_OLLAMA_CLOUD)    # an Ollama cloud model, proxied by the local daemon
+    return up, "model_prefix"
 
 
 def resolve_upstreams(base_url: str, model: str) -> tuple[frozenset[str], str | None]:
@@ -631,6 +634,31 @@ def _tenant_scopes(host: str, base_url: str, model: str | None, upstreams: froze
     return [endpoint_key(base_url)]
 
 
+def _cloud_tenants(router: str | None, host: str, path: str, declared: dict) -> tuple[set[str], str | None]:
+    """The account ids an Azure, Bedrock, or Vertex endpoint names, and that cloud's scope. Takes the ids it
+    uses out of ``declared``."""
+    ids: set[str] = set()
+    if router in ("azure-openai", "azure-ai"):
+        resource = host.split(".", 1)[0]
+        ids.add(f"azure:resource:{resource}")
+        m = re.search(r"/openai/deployments/([^/?#]+)", path)
+        for dep in {m.group(1) if m else None, declared.pop("deployment", None)} - {None}:
+            ids.add(f"azure:deployment:{resource}/{dep.lower()}")
+        return ids, "azure"
+    if router == "bedrock":
+        region = host.split(".")[1]
+        account = declared.pop("account", None)
+        if account:
+            ids.add(f"aws:account:{account.lower()}@{region}")
+        return ids, "aws"
+    if router == "vertex":
+        m = re.search(r"/projects/([^/?#]+)", path)
+        for project in {m.group(1) if m else None, declared.pop("project", None)} - {None}:
+            ids.add(f"gcp:project:{project.lower()}")
+        return ids, "gcp"
+    return ids, None
+
+
 def resolve_tenants(base_url: str, declared: Mapping[str, str] | None = None, *, model: str | None = None,
                     upstreams: Iterable[str] = ()) -> frozenset[str]:
     """Account ids, scoped by provider family, from the base_url plus the operator's declaration.
@@ -643,27 +671,7 @@ def resolve_tenants(base_url: str, declared: Mapping[str, str] | None = None, *,
     path = u.path or ""
     router = _router(host)
     declared = dict(declared or {})
-    ids: set[str] = set()
-    if router in ("azure-openai", "azure-ai"):
-        resource = host.split(".", 1)[0]
-        ids.add(f"azure:resource:{resource}")
-        m = re.search(r"/openai/deployments/([^/?#]+)", path)
-        for dep in {m.group(1) if m else None, declared.pop("deployment", None)} - {None}:
-            ids.add(f"azure:deployment:{resource}/{dep.lower()}")
-        scope = "azure"
-    elif router == "bedrock":
-        region = host.split(".")[1]
-        account = declared.pop("account", None)
-        if account:
-            ids.add(f"aws:account:{account.lower()}@{region}")
-        scope = "aws"
-    elif router == "vertex":
-        m = re.search(r"/projects/([^/?#]+)", path)
-        for project in {m.group(1) if m else None, declared.pop("project", None)} - {None}:
-            ids.add(f"gcp:project:{project.lower()}")
-        scope = "gcp"
-    else:
-        scope = None
+    ids, scope = _cloud_tenants(router, host, path, declared)
     scopes = [scope] if scope else _tenant_scopes(host, base_url, model, frozenset(upstreams))
     for sc in scopes:
         for k, v in declared.items():
@@ -833,32 +841,40 @@ class AgentDeclaration:
             if not isinstance(v, str) or not v.strip() or v.startswith("REPLACE_"):
                 raise IdentityError(f"monitored_agent {self.id!r}: declare {name}")
         u = urlparse(self.base_url)
+        self._check_scheme(u, allow_in_process)
+        self._check_credential_choice(u)
+        if self.credential == NO_CREDENTIAL and u.scheme != IN_PROCESS and not host_is_local(u.hostname or ""):
+            raise IdentityError(f"monitored_agent {self.id!r}: credential: none is only for a loopback or "
+                                "private-address agent; declare credential_env")
+        validate_tenant(self.tenant, f"monitored_agent {self.id!r}")
+        validate_upstream(self.upstream, f"monitored_agent {self.id!r}")
+
+    def _check_scheme(self, u: Any, allow_in_process: bool) -> None:
         if u.scheme == IN_PROCESS:
             if not allow_in_process:
                 raise IdentityError("in_process_agent_refused: an in-process monitored agent is for offline tests "
                                     "only: pass allow_test_doubles=True and use test-double judges only")
         elif u.scheme not in ("https", "http") or not u.hostname:
             raise IdentityError(f"monitored_agent {self.id!r}: base_url must be an http(s) URL")
+
+    def _check_credential_choice(self, u: Any) -> None:
+        """Exactly one of credential_env, a username and password pair (over HTTPS), or credential: none."""
         if self.credential not in (None, NO_CREDENTIAL):
             raise IdentityError("monitored_agent credential may only be 'none'; name the key with credential_env")
         basic = self.username_env is not None or self.password_env is not None
         if [self.credential_env is not None, self.credential is not None, basic].count(True) != 1:
             raise IdentityError(f"monitored_agent {self.id!r}: declare exactly one of credential_env, "
                                 "username_env with password_env, or credential: none")
-        if basic:
-            for name in ("username_env", "password_env"):
-                v = getattr(self, name)
-                if not isinstance(v, str) or not v.strip() or v.startswith("REPLACE_"):
-                    raise IdentityError(f"monitored_agent {self.id!r}: declare {name} (the name of an environment "
-                                        "variable) with the other one")
-            if u.scheme != "https":
-                raise IdentityError(f"monitored_agent {self.id!r}: a username and password are sent only over "
-                                    "HTTPS; use an https base_url")
-        if self.credential == NO_CREDENTIAL and u.scheme != IN_PROCESS and not host_is_local(u.hostname or ""):
-            raise IdentityError(f"monitored_agent {self.id!r}: credential: none is only for a loopback or "
-                                "private-address agent; declare credential_env")
-        validate_tenant(self.tenant, f"monitored_agent {self.id!r}")
-        validate_upstream(self.upstream, f"monitored_agent {self.id!r}")
+        if not basic:
+            return
+        for name in ("username_env", "password_env"):
+            v = getattr(self, name)
+            if not isinstance(v, str) or not v.strip() or v.startswith("REPLACE_"):
+                raise IdentityError(f"monitored_agent {self.id!r}: declare {name} (the name of an environment "
+                                    "variable) with the other one")
+        if u.scheme != "https":
+            raise IdentityError(f"monitored_agent {self.id!r}: a username and password are sent only over "
+                                "HTTPS; use an https base_url")
 
     def resolve(self, *, allow_in_process: bool = False, fp_key: bytes | None = None) -> ResolvedIdentity:
         self.validate(allow_in_process=allow_in_process)
@@ -1021,6 +1037,22 @@ def compare(agent: ResolvedIdentity, judge: ResolvedIdentity, *,
     return None
 
 
+def _same_model_warnings(agent: ResolvedIdentity, judge: ResolvedIdentity, same_address: bool, add) -> None:
+    """The warnings for an agent and a judge that name the same model."""
+    if same_address:
+        add("same_model_same_address", f"the same model {judge.model!r} on the same address {judge.endpoint}")
+        return
+    via = agent.routes & judge.routes
+    if via:
+        add("same_model_shared_route", f"the same model {judge.model!r} through {min(via)}")
+    for side, label in ((judge, "judge"), (agent, "agent")):
+        if side.proxy and not side.declared_upstreams:
+            add("same_model_unknown_proxy",
+                f"the same model {judge.model!r} through a local or unrecognized proxy or daemon "
+                f"({label} at {side.endpoint}) with no declared upstream")
+            return
+
+
 def separation_warnings(agent: ResolvedIdentity, judge: ResolvedIdentity) -> list[dict]:
     """Likely accidents in a pairing that ``compare`` allows. Each is recorded, never refused."""
     out: list[dict] = []
@@ -1033,18 +1065,7 @@ def separation_warnings(agent: ResolvedIdentity, judge: ResolvedIdentity) -> lis
         add("same_address_one_side_keyless",
             f"the same address {judge.endpoint}, and only one side has a credential (a daemon may ignore it)")
     if agent.model and agent.model == judge.model:
-        if same_address:
-            add("same_model_same_address", f"the same model {judge.model!r} on the same address {judge.endpoint}")
-        else:
-            via = agent.routes & judge.routes
-            if via:
-                add("same_model_shared_route", f"the same model {judge.model!r} through {min(via)}")
-            for side, label in ((judge, "judge"), (agent, "agent")):
-                if side.proxy and not side.declared_upstreams:
-                    add("same_model_unknown_proxy",
-                        f"the same model {judge.model!r} through a local or unrecognized proxy or daemon "
-                        f"({label} at {side.endpoint}) with no declared upstream")
-                    break
+        _same_model_warnings(agent, judge, same_address, add)
     shared = agent.tenants & judge.tenants
     if shared:
         add("shared_tenant", f"a shared tenant {min(shared)}")
