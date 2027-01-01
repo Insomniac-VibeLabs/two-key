@@ -17,7 +17,7 @@ Every connector:
   Anything else (prose, code fences, extra keys, wrong types) is malformed,
   and a malformed response is an ABSTAIN, never a yes,
 - turns transport, HTTP, and credential errors into abstentions,
-- with ``echo_binding=True`` (section-4 ballot binding), gives the model the
+- with ``ballot=BallotOptions(echo_binding=True)`` (section-4 ballot binding), gives the model the
   ballot binding (H(action record), H(constitution)) and requires it to be
   echoed as two extra JSON keys. A missing or different echo is malformed,
   that is, an abstention,
@@ -38,6 +38,7 @@ import uuid
 import urllib.error
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -228,6 +229,17 @@ def _judge_url(base_url: str, allow_insecure_http: bool) -> Any:
     return u
 
 
+@dataclass(frozen=True)
+class BallotOptions:
+    """How a judge's ballot is bound to the call, with the names judges.yaml uses. ``echo_binding``: the model
+    echoes the section-4 binding. ``ballot_key`` / ``ballot_key_env``: the key (or the environment variable
+    holding it) a keyed endpoint MACs its ballot with. ``receives_proposal``: the judge is sent the proposal."""
+    echo_binding: bool = False
+    ballot_key: str | None = field(default=None, repr=False)
+    ballot_key_env: str | None = None
+    receives_proposal: bool = False
+
+
 class LLMJudge(Judge):
     """Base class. Subclasses implement ``_request`` and ``_extract_text``."""
 
@@ -238,8 +250,7 @@ class LLMJudge(Judge):
                  transport: Transport | None = None, auth_header: str | None = None,
                  allow_insecure_http: bool = False, maker: str | None = None,
                  local_weights: bool | None = None, weights_sha256: str | None = None,
-                 echo_binding: bool = False, ballot_key: str | None = None, ballot_key_env: str | None = None,
-                 receives_proposal: bool = False):
+                 ballot: BallotOptions | None = None):
         if not judge_id or not model or not base_url:
             raise ValueError("judge_id, model and base_url are required")
         u = _judge_url(base_url, allow_insecure_http)
@@ -255,10 +266,14 @@ class LLMJudge(Judge):
         if local_weights is not None:
             self.local_weights = bool(local_weights)
         self.weights_sha256 = weights_sha256
-        self.echo_binding = bool(echo_binding)
-        self.ballot_key = ballot_key
-        self.ballot_key_env = ballot_key_env
-        self.receives_proposal = bool(receives_proposal)
+        if ballot is None:
+            ballot = BallotOptions()
+        elif not isinstance(ballot, BallotOptions):
+            raise ValueError(f"ballot: expected BallotOptions, got {type(ballot).__name__}")
+        self.echo_binding = bool(ballot.echo_binding)
+        self.ballot_key = ballot.ballot_key
+        self.ballot_key_env = ballot.ballot_key_env
+        self.receives_proposal = bool(ballot.receives_proposal)
 
     def _check_basic(self, auth_header: str | None, scheme: str, base_url: str) -> None:
         """A username and password go only with auth type basic, and only over HTTPS."""

@@ -209,6 +209,7 @@ SPDX-License-Identifier: Apache-2.0
 - [Python 3.15 supported (#27) — 2027-01-01](#python-315-supported-27--2027-01-01)
 - [SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01](#sonarcloud-findings-part-1-tests-and-lower-risk-modules--2027-01-01)
 - [SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01](#sonarcloud-findings-part-2-authorization-tokens-gateway-ledger-judges--2027-01-01)
+- [Grouped constructor options for TwoKey and model judges — 2027-01-01](#grouped-constructor-options-for-twokey-and-model-judges--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -6020,3 +6021,22 @@ constants.
   applies and compiles, bandit (no Medium or High), pyflakes (nothing new), and a differential run of the old
   and new code on 13,500 random inputs to the canonical encoder, the policy VM, and the rule compiler
   (identical results).
+
+## Grouped constructor options for TwoKey and model judges — 2027-01-01
+
+Breaks the Python API (Two-Key is beta); no change in behaviour, and `judges.yaml`, `proxy.yaml`, constitutions,
+keys, and ledgers are unchanged. SonarCloud's last two Medium findings (python:S107) were `TwoKey.__init__` and
+`LLMJudge.__init__`, each with 16 parameters against a limit of 13. Each now takes one group of related settings:
+
+- `TwoKey(..., deployment=DeploymentOptions(...))` holds the four settings a deployment reads from its
+  settings file: `check_paths`, `on_writable_paths`, `unanswered_hold`, and `known_agent_ids`, with the same
+  names and defaults. `from two_key import DeploymentOptions`. The MCP proxy builds it from `proxy.yaml`.
+- A model judge (`OpenAICompatibleJudge`, `AnthropicJudge`, `GeminiJudge`, `OllamaJudge`) takes
+  `ballot=BallotOptions(...)` for `echo_binding`, `ballot_key`, `ballot_key_env`, and `receives_proposal`, with
+  the names `judges.yaml` uses; `build_judge` fills it from those keys. `from two_key.judges import
+  BallotOptions`. `BallotOptions` does not print `ballot_key`.
+- The old keyword arguments are refused with a `TypeError` that names them; a `deployment` or `ballot` that is
+  not the options class is refused by name. Callers that changed: the MCP proxy's start-up, three test files,
+  and the HOWTO and CONNECTING examples. UPGRADING has the row for Python callers.
+- New tests (`tests/test_option_groups.py`): the judges.yaml keys still reach the judge, the defaults hold, and
+  old keywords and wrong types are refused.

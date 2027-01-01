@@ -65,6 +65,7 @@ from .base import Judge
 from .credentials import (BasicAuthCredential, CallbackTokenProvider, CredentialProvider, EnvApiKey, KeyringApiKey,
                           NoCredential)
 from .gemini import GeminiJudge
+from .llm import BallotOptions
 from .ollama import OllamaJudge
 from .openai_compat import OpenAICompatibleJudge
 
@@ -193,10 +194,12 @@ def build_judge(spec: dict, transport=None) -> Judge:
         "credential": build_credential(spec.get("auth")), "transport": transport,
     }
     for k in ("base_url", "timeout", "auth_header", "allow_insecure_http", "json_mode", "max_tokens",
-              "maker", "local_weights", "weights_sha256", "echo_binding", "ballot_key_env", "receives_proposal",
-              "response_format", "reasoning_effort"):
+              "maker", "local_weights", "weights_sha256", "response_format", "reasoning_effort"):
         if k in spec:
             kw[k] = spec[k]
+    ballot = {k: spec[k] for k in ("echo_binding", "ballot_key_env", "receives_proposal") if k in spec}
+    if ballot:
+        kw["ballot"] = BallotOptions(**ballot)
     if t == "openai_compatible" and "base_url" not in kw:
         raise JudgeConfigError(f"judge {spec.get('id')!r}: openai_compatible requires base_url")
     try:

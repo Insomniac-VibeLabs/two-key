@@ -514,7 +514,7 @@ def build_two_key(config: ProxyConfig, *, judge_transport: Any = None) -> Any:
     """``TwoKey`` from the files the config names, the same way ``two-key authorize`` loads them."""
     from .. import agent_access
     from ..constitution import ConstitutionError, ConstitutionSignatureError, load_envelope
-    from ..core import TwoKey, TwoKeyConfigError
+    from ..core import DeploymentOptions, TwoKey, TwoKeyConfigError
     from ..identity import IdentityError, load_monitored_agent_file
     from ..judges.config import JudgeConfigError, load_config_file
     from ..keys import passphrase_source
@@ -554,9 +554,11 @@ def build_two_key(config: ProxyConfig, *, judge_transport: Any = None) -> Any:
         ledger.rollover = config.ledger_rollover
         tk = TwoKey.load(ledger, key.public_key(), load_envelope(config.constitution), judges,
                          private_key=key, quorum=policy, monitored_agent=agent, ttl_seconds=config.ttl_seconds,
-                         scanner=scanner, on_writable_paths=config.on_writable_paths,
-                         unanswered_hold=bool(config.unanswered_hold),
-                         check_paths=paths, siem=siem, known_agent_ids=[config.agent_id] if config.agent_id else ())
+                         scanner=scanner, siem=siem,
+                         deployment=DeploymentOptions(
+                             check_paths=paths, on_writable_paths=config.on_writable_paths,
+                             unanswered_hold=bool(config.unanswered_hold),
+                             known_agent_ids=[config.agent_id] if config.agent_id else ()))
         parent = _platform.parent_account()
         try:
             tk.served_agent = served_agent(tk, config, high, parent=parent)

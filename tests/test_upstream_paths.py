@@ -22,7 +22,7 @@ from unittest import mock
 from perm import chmod
 from two_key import writable
 from two_key.constitution import sign_constitution, verify_signed
-from two_key.core import TwoKey, TwoKeyConfigError
+from two_key.core import DeploymentOptions, TwoKey, TwoKeyConfigError
 from two_key.keys import generate_private_key
 from two_key.ledger import Ledger
 from two_key.mcp_proxy import core
@@ -205,7 +205,8 @@ class AtStart(Tree):
         start = lambda name: TwoKey(Ledger(self.dir / name, self.key), self.key.public_key(), self.con,  # noqa: E731
                                     [FixedJudge("a", "yes")], private_key=self.key,
                                     quorum=QuorumPolicy(required_yes=1), allow_test_doubles=True,
-                                    monitored_agent=TEST_AGENT, on_writable_paths="refuse", check_paths=paths)
+                                    monitored_agent=TEST_AGENT,
+                                    deployment=DeploymentOptions(on_writable_paths="refuse", check_paths=paths))
         with contextlib.redirect_stderr(io.StringIO()):
             start("ledger1")
             chmod(self.upstream, 0o777)

@@ -11,7 +11,8 @@ judges.yaml with ``judges.config.load_config_file``.
 from .anthropic import AnthropicJudge
 from .base import Ballot, Judge
 from .gemini import GeminiJudge
+from .llm import BallotOptions
 from .ollama import OllamaJudge
 from .openai_compat import OpenAICompatibleJudge
 
-__all__ = ["Ballot", "Judge", "OpenAICompatibleJudge", "AnthropicJudge", "GeminiJudge", "OllamaJudge"]
+__all__ = ["Ballot", "BallotOptions", "Judge", "OpenAICompatibleJudge", "AnthropicJudge", "GeminiJudge", "OllamaJudge"]

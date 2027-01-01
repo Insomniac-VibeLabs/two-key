@@ -22,7 +22,7 @@ from unittest import mock
 from two_key import history
 from two_key.audit import check_history_digests
 from two_key.constitution import sign_constitution, verify_signed
-from two_key.core import TwoKey
+from two_key.core import DeploymentOptions, TwoKey
 from two_key.judges.base import Ballot, Judge
 from two_key.judges.llm import HISTORY_INSTRUCTION, SYSTEM_PROMPT, build_user_prompt
 from two_key.keys import generate_private_key
@@ -355,9 +355,9 @@ class AcceptanceCases(Base):
     def test_13_the_audit_checks_two_processes_on_one_ledger(self):
         # Two proxies on one ledger, each for its own agent, load with different agent ids; a decision does not say
         # which process made it. Live run (2026-10-27): a third load after both made the audit pick the wrong one.
-        first = self.start(known_agent_ids=["agent-1"])
-        second = self.start(ledger=Ledger(self.dir / "ledger", self.key), known_agent_ids=["agent-1", "agent-2"])
-        self.start(ledger=Ledger(self.dir / "ledger", self.key), known_agent_ids=["agent-1"]).close()
+        first = self.start(deployment=DeploymentOptions(known_agent_ids=["agent-1"]))
+        second = self.start(ledger=Ledger(self.dir / "ledger", self.key), deployment=DeploymentOptions(known_agent_ids=["agent-1", "agent-2"]))
+        self.start(ledger=Ledger(self.dir / "ledger", self.key), deployment=DeploymentOptions(known_agent_ids=["agent-1"])).close()
         for tk, agent in ((first, "agent-1"), (second, "agent-2"), (first, "agent-1"), (second, "agent-2")):
             self.clock.now += 60
             self.assertTrue(self.run_call(tk, pay(), agent_id=agent).allowed)
@@ -487,7 +487,7 @@ class FailureAndEpisodes(Base):
         self.assertEqual(self.entries(tk, "judge_history_failed")[-1]["error_class"], "too_deep")
 
     def test_d4_a_burst_of_denies_is_an_attempt_episode(self):
-        tk = self.start(known_agent_ids=["grok"])
+        tk = self.start(deployment=DeploymentOptions(known_agent_ids=["grok"]))
         for i in range(6):
             tk.authorize(*pay(f"{INJECT}-{i}"), "x", agent_id="grok")      # not on the allow list
             self.clock.now += 30

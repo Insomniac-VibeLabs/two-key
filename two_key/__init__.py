@@ -11,6 +11,6 @@ the operator's antivirus or DLP product. It is not a SIEM either: from 0.7.0
 
 __version__ = "0.9.1"
 
-from .core import Decision, TwoKey
+from .core import Decision, DeploymentOptions, TwoKey
 
-__all__ = ["Decision", "TwoKey", "__version__"]
+__all__ = ["Decision", "DeploymentOptions", "TwoKey", "__version__"]

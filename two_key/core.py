@@ -295,16 +295,40 @@ class _BoundedWriter:
         return entry
 
 
+def _deployment_options(deployment: Any) -> DeploymentOptions:
+    if deployment is None:
+        return DeploymentOptions()
+    if not isinstance(deployment, DeploymentOptions):
+        raise TwoKeyConfigError(f"deployment: expected DeploymentOptions, got {type(deployment).__name__}")
+    return deployment
+
+
 def _skipped_path_b(reason: str) -> dict:
     return {"passed": False, "reason": reason, "yes": 0, "no": 0, "abstain": 0, "skipped": True, "ballots": []}
+
+
+@dataclass(frozen=True)
+class DeploymentOptions:
+    """The settings a deployment gives ``TwoKey`` from its settings file (the MCP proxy fills them from
+    ``two-key.yaml``; a library integration sets the ones it needs). Each field has the name of that setting.
+
+    ``check_paths``: more paths for the start-up writable-path check (paths, or ``(path, "file" | "folder")``
+    pairs, such as the integration's own settings). ``on_writable_paths``: ``"warn"`` (the default) or
+    ``"refuse"``. ``unanswered_hold``: hold a checked tool that keeps leaving calls unanswered (the gateway).
+    ``known_agent_ids``: more agent ids a judge may see by name in the history.
+    """
+    check_paths: Any = ()
+    on_writable_paths: str | None = None
+    unanswered_hold: bool = False
+    known_agent_ids: Any = ()
 
 
 class TwoKey:
     def __init__(self, ledger, public_key, constitution: Constitution, judges: list, *,
                  private_key=None, quorum: QuorumPolicy | None = None, ttl_seconds: int = 120,
                  allow_test_doubles: bool = False, clock=None, monitored_agent: Any = None,
-                 scanner: Scanner | None = None, on_writable_paths: str | None = None, check_paths=(),
-                 siem: Any = None, known_agent_ids=(), unanswered_hold: bool = False):
+                 scanner: Scanner | None = None, siem: Any = None, deployment: DeploymentOptions | None = None):
+        deployment = _deployment_options(deployment)
         if not allow_test_doubles and any(getattr(j, "is_test_double", False) for j in judges):
             raise ValueError("test-double judges refused; pass allow_test_doubles=True only for offline tests")
         _require_hybrid(public_key)
@@ -322,8 +346,8 @@ class TwoKey:
             agents=constitution.document["signed"].get("agents"))
         self.vm = PolicyVM(self.compiled.bytecode)
         self.judges = list(judges)
-        self._check_judges_and_quorum(quorum, unanswered_hold)
-        self._check_writable(on_writable_paths, check_paths)
+        self._check_judges_and_quorum(quorum, deployment.unanswered_hold)
+        self._check_writable(deployment.on_writable_paths, deployment.check_paths)
         self.scanner = self._check_scanner(scanner)
         self.siem = self._check_siem(siem)
         self.delivery = None
@@ -363,7 +387,7 @@ class TwoKey:
         ids = [getattr(a, "id", None) or getattr(a, "agent_id", None) for a in self._agent_sources]
         ids += [a.id for a in constitution.agents]      # the signed roster's agents are named to judges too
         # The agent ids a judge may see by name (D4); any other agent is "unnamed". Recorded in constitution_loaded.
-        self._history_agent_ids = sorted({a for a in (*ids, *known_agent_ids) if isinstance(a, str) and a})
+        self._history_agent_ids = sorted({a for a in (*ids, *deployment.known_agent_ids) if isinstance(a, str) and a})
         with self.ledger.exclusive():
             self._record_loaded(constitution, sep)
             # The judge history index (history.py), built once from the ledger; each summary reads what was
@@ -561,7 +585,7 @@ class TwoKey:
     def _check_writable(self, mode: str | None, paths) -> None:
         """Paths another account could change (two_key/writable.py): this interpreter's program, import path,
         and loaded modules, and ``check_paths`` (paths, or ``(path, "file" | "folder")`` pairs, such as the
-        integration's own settings). Named on stderr; with ``on_writable_paths="refuse"``, or a
+        integration's own settings), both from ``DeploymentOptions``. Named on stderr; with ``on_writable_paths="refuse"``, or a
         high_assurance quorum, refused before anything is written to the ledger."""
         try:
             mode = resolve_mode(mode, self.quorum.is_high_assurance)
