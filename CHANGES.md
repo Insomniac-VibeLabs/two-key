@@ -208,6 +208,7 @@ SPDX-License-Identifier: Apache-2.0
 - [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
 - [Python 3.15 supported (#27) — 2027-01-01](#python-315-supported-27--2027-01-01)
 - [SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01](#sonarcloud-findings-part-1-tests-and-lower-risk-modules--2027-01-01)
+- [SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01](#sonarcloud-findings-part-2-authorization-tokens-gateway-ledger-judges--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5986,3 +5987,36 @@ authorization, tokens, the gateway, the ledger, and judge identity. The rest wai
   marked `NOSONAR` with that reason).
 - Checked before the push: the full suite with and without the `mcp` extra (1659 tests OK each), bandit (no
   Medium or High), and pyflakes (nothing new).
+
+## SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01
+
+No change in behaviour. The rest of the Medium and higher SonarCloud findings, in the code that needs
+Stephan's security review: every function over SonarCloud's cognitive complexity limit of 15 is split into
+named steps that run the same checks in the same order and give the same reasons, and repeated literals are
+constants.
+
+- `core.TwoKey._authorize` (complexity 132) runs as steps: copy the claim, the arguments, the proposal, and the
+  facts; pick the spec; derive; Path A; Path B (judge inputs, history, quorum); then ledger the round and mint.
+  One `_Call` object carries the call's state between the steps. `TwoKey.__init__` checks the judges and
+  quorum, warns, and opens the issuer in helpers.
+- `gateway.ToolGateway._redeem` (56) runs as steps: encode the arguments, check what the token binds, copy the
+  facts, the bound scan, derive again, the ledger checks, then redeem under the jti's hold.
+  `_record_deny` claims, writes, and marks the deny in helpers.
+- `policy_vm`: the interpreter runs each instruction through small handlers (load, compare, logic, membership,
+  control), with the same opcodes, faults, and results. The rule validator and compiler handle one rule type
+  per helper. The bytecode is unchanged.
+- `quorum`: `convene` checks what refuses before any judge is called, then tallies; `QuorumPolicy` checks its
+  numbers, choices, and flags in helpers; `_collect` starts and gathers the judges in helpers.
+- `ledger`, `canonical`, `constitution.verify_signed`, `derive`, `fields`, `identity`, `strict`, `backup`,
+  `mcp_proxy/core._hide`, and `judges/llm.LLMJudge.score_bound` are split the same way.
+- Small ones: repeated literals in `core`, `canonical`, `ledger`, and `identity` are constants; two comments
+  that read as code are plain words; `sorted(x)[0]` is `min(x)`; an empty `elif` is gone.
+- Marked `NOSONAR`, with the reason on the line: `identity.compare`'s deprecated
+  `allow_same_model_distinct_tenant` (kept so older callers still work) and `quorum._bind`'s return type
+  (`dataclasses.replace` returns a `Ballot`).
+- `tests/live/sabotage.py`: two patches follow the code they weaken (the history digest line moved, and the
+  missing-ballot patch counts abstentions from the ballots it now has in scope).
+- Checked: the full suite with and without the `mcp` extra (1659 tests OK each), every sabotage patch still
+  applies and compiles, bandit (no Medium or High), pyflakes (nothing new), and a differential run of the old
+  and new code on 13,500 random inputs to the canonical encoder, the policy VM, and the rule compiler
+  (identical results).
