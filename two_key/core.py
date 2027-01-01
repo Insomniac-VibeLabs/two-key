@@ -72,6 +72,7 @@ KEYS_UPGRADE_NEEDED = ("keys_upgrade_needed: the principal key is a 0.8.0 Ed2551
 
 
 NUL_ALLOW = "allow"
+_TOOL_ARGS_ARE = "tool args are"
 
 
 def nul_allowed(spec) -> bool:
@@ -142,7 +143,7 @@ _no_scanner_noted = threading.Event()
 def resolve_facts(resolver: Any, tool: Any, arguments: Any) -> Mapping[str, Any] | None:
     """``resolver(tool, copy of arguments)``. Any failure supplies no facts; the type goes to stderr only."""
     try:
-        copy = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are", max_items=MAX_ARGS_BYTES // 2)
+        copy = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what=_TOOL_ARGS_ARE, max_items=MAX_ARGS_BYTES // 2)
         return resolver(tool, copy)
     except Exception as e:      # trusted code that failed: the call denies on the missing fact, never runs
         print(f"two-key: fact resolver failed: {type_tag(e)}", file=sys.stderr)
@@ -687,7 +688,7 @@ class TwoKey:
         except ActionValidationError as e:   # the message names the field, never its value
             return self._deny(origin, f"malformed_action:{e}", agent, None, None)
         try:
-            arguments = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are",
+            arguments = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what=_TOOL_ARGS_ARE,
                                  max_items=MAX_ARGS_BYTES // 2)
         except OversizeError:
             return self._deny(origin, "args_too_large", agent, None, None, _unmeasured("tool_args"))
@@ -700,7 +701,7 @@ class TwoKey:
             # a value that cannot be encoded (nested too deeply, NaN, a non-string key) is
             # invalid_call on every Python version, not args_too_large where the sizer recursed out.
             try:
-                frozen = canonical_bytes(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are")
+                frozen = canonical_bytes(arguments, max_depth=MAX_INPUT_DEPTH, what=_TOOL_ARGS_ARE)
             except EncodingError as e:     # invalid_call:<why>, the same as the gateway's
                 why = cap_ledger_text(str(e))
                 return self._deny(origin, f"invalid_call:{why}", agent, None, None,

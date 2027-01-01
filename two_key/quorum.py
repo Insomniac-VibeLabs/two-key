@@ -409,7 +409,7 @@ def check_judge_set(judges: Sequence, policy: QuorumPolicy) -> None:
 BINDING_FIELDS = ("action_hash", "constitution_hash", "nl_hash", "bytecode_hash")
 
 
-def _bind(b: Ballot, binding: Mapping[str, str] | None, policy: QuorumPolicy) -> Ballot:
+def _bind(b: Ballot, binding: Mapping[str, str] | None, policy: QuorumPolicy) -> Ballot:  # NOSONAR - replace() returns a Ballot
     """Check a judge-reported binding and stamp the expected one. A mismatch makes the ballot an abstention."""
     if binding is None:
         return b

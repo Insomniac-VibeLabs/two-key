@@ -116,19 +116,20 @@ def _json_path(value: Any, where: str) -> str:
     return value
 
 
+def _allow_list_items(rule: Any) -> list:
+    """The items of one rule's ``allow_only_tools`` list, or none."""
+    if not isinstance(rule, Mapping) or not isinstance(rule.get("allow_only_tools"), list):
+        return []
+    return rule["allow_only_tools"]
+
+
 def _allow_listed(rules: list) -> list[str]:
     found: list[str] = []
     for rule in rules:
-        if not isinstance(rule, Mapping) or "allow_only_tools" not in rule:
-            continue
-        body = rule["allow_only_tools"]
-        if not isinstance(body, list):
-            continue
-        for item in body:
-            if isinstance(item, str) and item.strip():
-                name = item.strip().casefold()
-                if name not in found:
-                    found.append(name)
+        for item in _allow_list_items(rule):
+            name = item.strip().casefold() if isinstance(item, str) else ""
+            if name and name not in found:
+                found.append(name)
     return found
 
 

@@ -54,13 +54,14 @@ MAX_INPUT_DEPTH = MAX_DEPTH - WRAP_DEPTH
 MAX_INT_DIGITS = 4300
 _INT_LIMIT = 10 ** MAX_INT_DIGITS
 INTEGER_TOO_LARGE = "integer too large"
+_VALUE_IS = "value is"
 
 
 def _int_too_large(value: int) -> bool:
     return int.__abs__(value) >= _INT_LIMIT       # never a subclass's own __abs__
 
 
-def nested_too_deeply(what: str = "value is") -> str:
+def nested_too_deeply(what: str = _VALUE_IS) -> str:
     return f"{what} nested too deeply"
 
 
@@ -83,7 +84,7 @@ def _scalar(value: Any) -> Any:
     raise EncodingError("unsupported_type")
 
 
-def to_plain(value: Any, *, max_depth: int = MAX_INPUT_DEPTH, what: str = "value is",
+def to_plain(value: Any, *, max_depth: int = MAX_INPUT_DEPTH, what: str = _VALUE_IS,
              max_items: int | None = None) -> Any:
     """Copy ``value`` once into built-in types, without recursion.
 
@@ -161,7 +162,7 @@ def _check(value: Any, max_depth: int, what: str) -> None:
         raise EncodingError("unsupported_type")
 
 
-def canonical_bytes(value: Any, *, max_depth: int = MAX_DEPTH, what: str = "value is") -> bytes:
+def canonical_bytes(value: Any, *, max_depth: int = MAX_DEPTH, what: str = _VALUE_IS) -> bytes:
     """Canonical JSON of ``value``. ``EncodingError`` if it nests more than ``max_depth`` levels, holds a
     non-finite number, a non-string key, or a type JSON has no form for. ``what`` names the value in the
     nesting error (``"tool args are"`` gives ``tool args are nested too deeply``)."""

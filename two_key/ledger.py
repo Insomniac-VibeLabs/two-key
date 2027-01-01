@@ -116,6 +116,8 @@ CONTINUED_FORMAT = "two-key-ledger-continued/1"
 # The ledger rolls over into sealed segments and archives (0.9.1; two_key/ledger_archive.py, docs/HOWTO.md).
 MAX_CARRIED_TOKENS = 4096
 ROLLOVER_RETRY_SECONDS = 60
+_PUB_PEM = ".pub.pem"
+_NOT_AN_ANCHOR = "head anchor is not a two-key head anchor"
 REDEEM_LOCK_AGE_SECONDS = 300           # capability.MAX_TTL_SECONDS: no token lives longer
 _CARRY_SECONDS = 305                    # MAX_TTL_SECONDS and capability.MAX_CLOCK_SKEW_SECONDS
 _HOLD_KINDS = ("tool_receipt_invalid", "redemption", "tool_held", "tool_released")
@@ -957,7 +959,7 @@ class Ledger:
                                   "cannot match the configured witness public key")
             key = generate_private_key()
             save_private_key(self.witness_path, key, private_dir=self._default_witness_dir())   # dir 0700
-            save_public_key(self.witness_path.with_suffix(".pub.pem"), public_key(key))
+            save_public_key(self.witness_path.with_suffix(_PUB_PEM), public_key(key))
             return key
         if self._default_witness_dir():
             try:
@@ -1123,7 +1125,7 @@ class Ledger:
     def _sync_witness_public(self) -> bool:
         """Keep ``witness.pub.pem`` in step with ``witness.pem`` once that key matches the pins. It is derived and
         public: operators copy it to keep the out-of-ledger pin. Returns False if it could not be written."""
-        path = self.witness_path.with_suffix(".pub.pem")
+        path = self.witness_path.with_suffix(_PUB_PEM)
         want = self._witness.public_key()
         try:
             if path.is_file() and not path.is_symlink() and public_raw(load_public_key(path)) == public_raw(want):
@@ -1493,20 +1495,20 @@ class Ledger:
         try:
             stored = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            raise LedgerError("head anchor is not a two-key head anchor") from None
+            raise LedgerError(_NOT_AN_ANCHOR) from None
         if not isinstance(stored, dict) or stored.get("format") != ANCHOR_FORMAT:
             if isinstance(stored, dict) and _legacy(stored.get("format")):
                 raise LedgerError(f"head anchor {LEGACY_MESSAGE}: start a new ledger")
-            raise LedgerError("head anchor is not a two-key head anchor")
+            raise LedgerError(_NOT_AN_ANCHOR)
         try:
             body = {k: stored[k] for k in _ANCHOR_FIELDS}
         except KeyError:
-            raise LedgerError("head anchor is not a two-key head anchor") from None
+            raise LedgerError(_NOT_AN_ANCHOR) from None
         if type(body["size"]) is not int or body["size"] < 0:
             raise LedgerError("head anchor size is not a valid count")
         for field in ("tip", "merkle_root", "public_key", "witness_public_key"):
             if type(body[field]) is not str:
-                raise LedgerError("head anchor is not a two-key head anchor")
+                raise LedgerError(_NOT_AN_ANCHOR)
         principal = self._anchor_principal(body["public_key"])
         message = canonical_bytes(body)
         if not verify(principal, message, stored.get("signature") or ""):
@@ -1840,7 +1842,7 @@ class Ledger:
             written = self._sync_witness_public()
         return {"seq": statement["seq"], "old_witness_key_fingerprint": witness_key_fingerprint(old_raw),
                 "new_witness_key_fingerprint": witness_key_fingerprint(new_raw),
-                "witness_public_key_path": str(self.witness_path.with_suffix(".pub.pem")) if written else None}
+                "witness_public_key_path": str(self.witness_path.with_suffix(_PUB_PEM)) if written else None}
 
     def upgrade_keys(self, new_principal: HybridPrivateKey | None = None, *,
                      capability_key_fingerprint: str | None = None, stamp_key_fingerprint: str | None = None) -> dict:

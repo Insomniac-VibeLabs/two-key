@@ -547,8 +547,7 @@ def disagreement(proposed: Mapping[str, Any], derived: Derived) -> str | None:
             return exc.reason
         if claimed_cents != derived_cents:
             return "amount_mismatch"
-    elif derived.amount_usd is not None:
-        pass
+    # No amount claimed: not a lie, and Path A reads the derived amount.
     if "counterparty" in proposed and str(proposed.get("counterparty") or "").strip():
         claimed = str(proposed["counterparty"]).strip().casefold()
         if set(derived.counterparties) != {claimed}:
