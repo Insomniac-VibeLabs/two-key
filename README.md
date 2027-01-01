@@ -67,7 +67,7 @@ What you get:
   that is down never blocks a decision.
 - **Keys you can recover.** Passphrase backup of every key, in three
   bundles.
-- **Small on purpose.** Python 3.10 to 3.14, one required dependency
+- **Small on purpose.** Python 3.10 to 3.15, one required dependency
   (`cryptography`), Apache-2.0.
 
 **Status:** beta. 0.9.1 is the current release: ledger rollover into
