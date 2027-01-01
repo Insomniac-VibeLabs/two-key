@@ -632,6 +632,66 @@ class _ArchiveAudit:
         self.carried, self.issued, self.roots, self.hashes = carried, {}, {}, {}
 
 
+def _read_anchor_file(path: Path) -> bytes:
+    """The head anchor's bytes: a regular, owner-only file of at most 64 KiB, opened without following a link."""
+    try:
+        fd = _platform.open_nofollow(path)
+    except OSError as e:
+        raise LedgerError(f"head_anchor_unreadable: {path}: {e.strerror}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise LedgerError(f"head_anchor_unreadable: {path} is not a regular file")
+        problem = _platform.access_problem(fd, st)
+        if problem:
+            raise LedgerError(f"head_anchor_insecure: {_platform.insecure(path, problem)}")
+        raw = os.read(fd, 64 * 1024 + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > 64 * 1024:
+        raise LedgerError("head anchor is too large")
+    return raw
+
+
+def _anchor_fields(raw: bytes) -> tuple[dict, dict]:
+    """(the stored anchor, its signed body) after the shape checks. The signatures are checked by the caller."""
+    try:
+        stored = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise LedgerError(_NOT_AN_ANCHOR) from None
+    if not isinstance(stored, dict) or stored.get("format") != ANCHOR_FORMAT:
+        if isinstance(stored, dict) and _legacy(stored.get("format")):
+            raise LedgerError(f"head anchor {LEGACY_MESSAGE}: start a new ledger")
+        raise LedgerError(_NOT_AN_ANCHOR)
+    try:
+        body = {k: stored[k] for k in _ANCHOR_FIELDS}
+    except KeyError:
+        raise LedgerError(_NOT_AN_ANCHOR) from None
+    if type(body["size"]) is not int or body["size"] < 0:
+        raise LedgerError("head anchor size is not a valid count")
+    for field in ("tip", "merkle_root", "public_key", "witness_public_key"):
+        if type(body[field]) is not str:
+            raise LedgerError(_NOT_AN_ANCHOR)
+    return stored, body
+
+
+def _remove_tmp(tmp: Path) -> bool:
+    """Remove a leftover head.json.tmp that is not a link. True when one was removed."""
+    if os.path.lexists(tmp) and not tmp.is_symlink():
+        os.unlink(tmp)
+        return True
+    return False
+
+
+def _check_key_arguments(private_key, public_key, witness_public_key) -> None:
+    if witness_public_key is not None and not isinstance(witness_public_key, (Ed25519PublicKey, HybridPublicKey)):
+        raise LedgerError("witness_public_key must be a Two-Key public key")
+    if public_key is not None and public_raw(private_key.public_key()) != public_raw(public_key):
+        # Every head it signed would fail "principal head signature failed" on the next open (#60 item 5).
+        raise LedgerError("principal key mismatch: the principal private key does not match the principal "
+                          "public key given for this ledger; refusing to open it")
+
+
 class Ledger:
     def __init__(self, path: Path | str, private_key, public_key=None, *,
                  witness_path: Path | str | None = None, ledger_key_path: Path | str | None = None,
@@ -655,12 +715,7 @@ class Ledger:
         ``rollover`` says when the active segment is sealed into an archive (``RolloverSettings``; the default seals
         at 64 MB). A ledger that has rolled over opens from its active segment; the archives it names must be there.
         """
-        if witness_public_key is not None and not isinstance(witness_public_key, (Ed25519PublicKey, HybridPublicKey)):
-            raise LedgerError("witness_public_key must be a Two-Key public key")
-        if public_key is not None and public_raw(private_key.public_key()) != public_raw(public_key):
-            # Every head it signed would fail "principal head signature failed" on the next open (#60 item 5).
-            raise LedgerError("principal key mismatch: the principal private key does not match the principal "
-                              "public key given for this ledger; refusing to open it")
+        _check_key_arguments(private_key, public_key, witness_public_key)
         self.path = Path(path)
         self.path.mkdir(parents=True, exist_ok=True)
         if self.path.resolve() == self.path.parent.resolve():
@@ -669,15 +724,7 @@ class Ledger:
         self.public_key = public_key or private_key.public_key()
         self._public_key_arg = public_key
         self._witness_public_arg = witness_public_key
-        self.witness_path = Path(witness_path) if witness_path else self.path.parent / f"{self.path.name}.witness" / "witness.pem"
-        self.ledger_key_path = Path(ledger_key_path) if ledger_key_path else self.path.parent / f"{self.path.name}.ledger-key" / "ledger.key"
-        self._anchor_path = Path(anchor_path) if anchor_path else self.ledger_key_path.parent / "head.anchor"
-        if _platform.inside(self.witness_path, self.path):
-            raise LedgerError("witness key must live outside the ledger directory")
-        if _platform.inside(self.ledger_key_path, self.path):
-            raise LedgerError("ledger key must live outside the ledger directory")
-        if _platform.inside(self._anchor_path, self.path):
-            raise LedgerError("head anchor must live outside the ledger directory")
+        self._place_key_files(witness_path, ledger_key_path, anchor_path)
         # Re-entrant, so one ``exclusive()`` block can hold the write lock across several appends and the
         # checkpoint that covers them (run 9y, S6c); ``_depth`` counts this thread's nested holds.
         self._lock = threading.RLock()
@@ -725,16 +772,32 @@ class Ledger:
         self.created = not (
             self.wrap_path.exists() or self.head_path.exists() or self.entries_path.exists() or anchor is not None)
         if self.created and _load:
-            sib = self.path.name
-            print(f"two-key: creating a new ledger at {self.path} (no existing entries). "
-                  f"If this path is a typo, stop and remove it and the sibling {sib}.ledger-key, "
-                  f"{sib}.witness, and {sib}.capability directories before anything uses it.",
-                  file=sys.stderr)
+            self._warn_new()
         self._ledger_key = self._open_ledger_key()
         self._data_key = self._open_data_key()
         self._witness = self._open_witness()
         if _load:
             self._load()
+
+    def _place_key_files(self, witness_path, ledger_key_path, anchor_path) -> None:
+        """The witness key, ledger key, and head anchor paths: given, or the defaults beside the ledger. Each must
+        sit outside the ledger directory."""
+        name = self.path.name
+        self.witness_path = Path(witness_path) if witness_path else self.path.parent / f"{name}.witness" / "witness.pem"
+        self.ledger_key_path = (Path(ledger_key_path) if ledger_key_path
+                                else self.path.parent / f"{name}.ledger-key" / "ledger.key")
+        self._anchor_path = Path(anchor_path) if anchor_path else self.ledger_key_path.parent / "head.anchor"
+        for where, what in ((self.witness_path, "witness key"), (self.ledger_key_path, "ledger key"),
+                            (self._anchor_path, "head anchor")):
+            if _platform.inside(where, self.path):
+                raise LedgerError(f"{what} must live outside the ledger directory")
+
+    def _warn_new(self) -> None:
+        sib = self.path.name
+        print(f"two-key: creating a new ledger at {self.path} (no existing entries). "
+              f"If this path is a typo, stop and remove it and the sibling {sib}.ledger-key, "
+              f"{sib}.witness, and {sib}.capability directories before anything uses it.",
+              file=sys.stderr)
 
     def capability_key_path(self) -> Path:
         """Minting key. Outside the ledger directory. The gateway does not read it."""
@@ -1476,39 +1539,7 @@ class Ledger:
         path = self._anchor_path
         if not os.path.lexists(path):
             return None
-        try:
-            fd = _platform.open_nofollow(path)
-        except OSError as e:
-            raise LedgerError(f"head_anchor_unreadable: {path}: {e.strerror}") from None
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                raise LedgerError(f"head_anchor_unreadable: {path} is not a regular file")
-            problem = _platform.access_problem(fd, st)
-            if problem:
-                raise LedgerError(f"head_anchor_insecure: {_platform.insecure(path, problem)}")
-            raw = os.read(fd, 64 * 1024 + 1)
-        finally:
-            os.close(fd)
-        if len(raw) > 64 * 1024:
-            raise LedgerError("head anchor is too large")
-        try:
-            stored = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise LedgerError(_NOT_AN_ANCHOR) from None
-        if not isinstance(stored, dict) or stored.get("format") != ANCHOR_FORMAT:
-            if isinstance(stored, dict) and _legacy(stored.get("format")):
-                raise LedgerError(f"head anchor {LEGACY_MESSAGE}: start a new ledger")
-            raise LedgerError(_NOT_AN_ANCHOR)
-        try:
-            body = {k: stored[k] for k in _ANCHOR_FIELDS}
-        except KeyError:
-            raise LedgerError(_NOT_AN_ANCHOR) from None
-        if type(body["size"]) is not int or body["size"] < 0:
-            raise LedgerError("head anchor size is not a valid count")
-        for field in ("tip", "merkle_root", "public_key", "witness_public_key"):
-            if type(body[field]) is not str:
-                raise LedgerError(_NOT_AN_ANCHOR)
+        stored, body = _anchor_fields(_read_anchor_file(path))
         principal = self._anchor_principal(body["public_key"])
         message = canonical_bytes(body)
         if not verify(principal, message, stored.get("signature") or ""):
@@ -1712,10 +1743,8 @@ class Ledger:
                 return True
         return False
 
-    def _recover_tail(self) -> dict:
-        raw = self.entries_path.read_bytes()
-        head_text = self.head_path.read_text(encoding="utf-8")
-        kept, tail, head, tail_lines, tail_torn = self._signed_prefix(raw, head_text)
+    def _check_recoverable(self, head: dict) -> None:
+        """Refuse a recovery that would roll the anchor back or trust a witness key the head was not signed by."""
         anchor = self._read_anchor()
         if anchor is not None and (
                 head["size"] < anchor["size"] or (head["size"] == anchor["size"] and (
@@ -1728,12 +1757,15 @@ class Ledger:
         if self._configured_witness is not None and head["witness_public_key"] != self._configured_witness:
             raise LedgerError("witness_key_changed: the head is signed by a witness key other than the configured "
                               "witness public key; the file was not changed")
+
+    def _recover_tail(self) -> dict:
+        raw = self.entries_path.read_bytes()
+        head_text = self.head_path.read_text(encoding="utf-8")
+        kept, tail, head, tail_lines, tail_torn = self._signed_prefix(raw, head_text)
+        self._check_recoverable(head)
         tmp = self.head_path.with_suffix(".json.tmp")
         if not tail.strip():
-            removed_tmp = False
-            if os.path.lexists(tmp) and not tmp.is_symlink():
-                os.unlink(tmp)
-                removed_tmp = True
+            removed_tmp = _remove_tmp(tmp)
             opened = self._reopen()
             return {"changed": False, "removed_head_tmp": removed_tmp, "size": opened.size(),
                     "dropped_bytes": 0}
@@ -1755,8 +1787,7 @@ class Ledger:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            if os.path.lexists(tmp) and not tmp.is_symlink():
-                os.unlink(tmp)
+            _remove_tmp(tmp)
             _platform.fsync_dir(self.path)
         body = {"dropped_bytes": len(tail), "dropped_sha256": _SHA256 + digest,
                 "dropped_nonempty_lines": tail_lines, "tail_torn": tail_torn,
