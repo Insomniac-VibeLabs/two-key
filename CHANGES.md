@@ -210,6 +210,7 @@ SPDX-License-Identifier: Apache-2.0
 - [SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01](#sonarcloud-findings-part-1-tests-and-lower-risk-modules--2027-01-01)
 - [SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01](#sonarcloud-findings-part-2-authorization-tokens-gateway-ledger-judges--2027-01-01)
 - [Grouped constructor options for TwoKey and model judges — 2027-01-01](#grouped-constructor-options-for-twokey-and-model-judges--2027-01-01)
+- [Release v0.9.2: Python 3.15 and a code-quality pass — 2027-01-01](#release-v092-python-315-and-a-code-quality-pass--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -6043,3 +6044,21 @@ keys, and ledgers are unchanged. SonarCloud's last two Medium findings (python:S
 - New tests (`tests/test_option_groups.py`): the judges.yaml keys still reach the judge, the defaults hold, and
   old keywords and wrong types are refused.
 - Ships in 0.9.2: Two-Key stays on 0.9.x until 1.0.0 (Stephan, 2027-01-01), so this API break is not a 0.10.0.
+
+## Release v0.9.2: Python 3.15 and a code-quality pass — 2027-01-01
+
+Package version 0.9.2 (`pyproject.toml`, `two_key.__version__`, `uv.lock`, `server.json`). To be tagged `v0.9.2`
+on `main` after the merge. Two-Key stays on 0.9.x until 1.0.0, the first production release. The sections from
+"Security updates for build and test tools" on are the detail.
+
+- **Python 3.15** (#27): CI tests 3.10 to 3.15 on Linux, macOS and Windows.
+- **SonarCloud's code-quality findings**: all 155 rated Medium or higher are cleared, with no change in behaviour.
+  Checked with the full suite, the unchanged pre-cleanup tests, a seeded end-to-end comparison of old and new code,
+  and every live-harness sabotage patch.
+- **One Python API change**: `TwoKey` takes `deployment=DeploymentOptions(...)` and a model judge
+  `ballot=BallotOptions(...)` for their less common settings. `judges.yaml` and `proxy.yaml` are unchanged
+  (UPGRADING).
+- **Build and test tools**: the Dependabot security updates of 2026-12-09 and 2026-12-23. Nothing users install
+  changed.
+- The TypeScript helper (`@insomniac-vibelabs/two-key-toolcheck`) is unchanged and stays at its own 0.9.1.
+  1,664 tests.

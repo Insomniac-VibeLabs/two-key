@@ -13,11 +13,12 @@ promise: the order may change, and version numbers are targets, not dates.
 
 <!-- toc -->
 - [The path to 1.0](#the-path-to-10)
-- [Where we are (2026-11-10)](#where-we-are-2026-11-10)
+- [Where we are (2027-01-01)](#where-we-are-2027-01-01)
 - [Ground rules](#ground-rules)
 - [0.8.0: Judge history and ballot records](#080-judge-history-and-ballot-records)
 - [0.9.0: Tool check, agent roster and hybrid signatures](#090-tool-check-agent-roster-and-hybrid-signatures)
 - [0.9.1: A TypeScript helper and ledger rollover](#091-a-typescript-helper-and-ledger-rollover)
+- [0.9.2: Python 3.15 and a code-quality pass](#092-python-315-and-a-code-quality-pass)
 - [1.0.0: First stable release](#100-first-stable-release)
 - [After 1.0 (not scheduled)](#after-10-not-scheduled)
   - [PKI and certificate recovery](#pki-and-certificate-recovery)
@@ -65,6 +66,7 @@ flowchart TD
 | 0.8.0 | Judge history summary (#1), per-judge ballot records, one proxy per agent, a read-only ledger audit window (`two-key ledger-view`), and a constitution editor window (`two-key constitution-editor`) | Released, tag `v0.8.0` |
 | 0.9.0 | The last beta: hybrid Ed25519 + ML-DSA-65 signatures, an optional tool-side token check (#28), a signed agent roster, a quickstart and a real-MCP-server demo, folder-path rules for key one, and a setup window | Released, tag `v0.9.0` |
 | 0.9.1 | A TypeScript tool-check helper as its own npm package, ledger rollover, and fixes from the 0.9.0 review | Released, tag `v0.9.1` |
+| 0.9.2 | Python 3.15, and SonarCloud's code-quality findings cleared with no change in behaviour; `TwoKey` and the model judges take their less common options as one group | Ready, tag `v0.9.2` after the merge |
 | 1.0.0 | The first stable release, after a live run with the agent on another machine over SSH, a public community review of 0.9.0, and the 1.0 freeze written in UPGRADING.md | Planned |
 | After 1.0 | PKI and certificate recovery, a FIPS 140-3 approved mode once a validated module offers ML-DSA-65, the rest of the local GUI (the ledger view, the constitution editor and the setup window ship before 1.0), an optional reputation halt, more spec field types | Not scheduled |
 
@@ -83,8 +85,13 @@ Read [SCOPE.md](docs/SCOPE.md) and [THREAT_MODEL.md](docs/THREAT_MODEL.md)
 for what the package does today. When an item below ships, both files change
 in the same release.
 
-## Where we are (2026-11-10)
+## Where we are (2027-01-01)
 
+- **0.9.2 is ready to release**, to be tagged `v0.9.2` on `main` after the merge. It supports Python 3.15 (#27)
+  and clears SonarCloud's 155 code-quality findings rated Medium or higher, with no change in behaviour. One
+  break for Python callers: `TwoKey` takes `deployment=DeploymentOptions(...)` and a model judge
+  `ballot=BallotOptions(...)` for their less common settings; `judges.yaml` and `proxy.yaml` are unchanged
+  ([UPGRADING](docs/UPGRADING.md)). Two-Key stays on 0.9.x until 1.0.0.
 - **0.9.1 is released**: tag `v0.9.1` on `main`, and on PyPI. The ledger seals
   its active segment into an encrypted, compressed archive as it grows (64 MB
   by default) on the same hash chain, and the ledger view, audit, backups and
@@ -137,7 +144,7 @@ in the same release.
   never on `working` or `main`.
 - **Issues**: #13 and #27 shipped in 0.7.3, and #1 in 0.8.0. #3
   (repository setup after the move) has maintainer settings left to confirm.
-- **Next**: 0.9.1, then the public review and the first stable release,
+- **Next**: 0.9.2, then the public review and the first stable release,
   1.0.
 - **Not yet tested enough: agents on another machine.** The maintainer
   expects an agent connecting from another machine to be the normal case,
@@ -253,6 +260,18 @@ Released, tag `v0.9.1` (maintainer's decision, 2026-11-03):
   format change before the 1.0 freeze. 0.9.0 does not open a ledger 0.9.1 has written to
   ([UPGRADING](docs/UPGRADING.md)).
 - Fixes from the 0.9.0 review, as for any 0.9.x.
+
+## 0.9.2: Python 3.15 and a code-quality pass
+
+Ready, to be tagged `v0.9.2` (maintainer's decision, 2027-01-01):
+
+- Built: Python 3.15 support (#27). CI tests 3.10 to 3.15 on Linux, macOS and Windows.
+- Built: every SonarCloud finding rated Medium or higher is cleared (155), with no change in behaviour, as the
+  ground rule that Medium and High findings block a release requires. Long functions in the authorization path,
+  the gateway, the ledger, the policy VM and the judges are split into named steps.
+- One Python API change: `TwoKey` takes `deployment=DeploymentOptions(...)` and a model judge
+  `ballot=BallotOptions(...)` for their less common settings, so no constructor takes more than 13 parameters.
+  `judges.yaml` and `proxy.yaml` are unchanged.
 
 ## 1.0.0: First stable release
 
