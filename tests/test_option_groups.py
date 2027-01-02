@@ -1,7 +1,7 @@
 # Copyright 2026 Insomniac-VibeLabs
 # Author: Stephan Busch
 # SPDX-License-Identifier: Apache-2.0
-"""The grouped constructor options (0.10.0): ``BallotOptions`` for a model judge and ``DeploymentOptions``
+"""The grouped constructor options (0.9.2): ``BallotOptions`` for a model judge and ``DeploymentOptions``
 for ``TwoKey``. judges.yaml keeps its keys; the old keyword arguments are gone."""
 
 import unittest

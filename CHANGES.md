@@ -6042,3 +6042,4 @@ keys, and ledgers are unchanged. SonarCloud's last two Medium findings (python:S
   and the HOWTO and CONNECTING examples. UPGRADING has the row for Python callers.
 - New tests (`tests/test_option_groups.py`): the judges.yaml keys still reach the judge, the defaults hold, and
   old keywords and wrong types are refused.
+- Ships in 0.9.2: Two-Key stays on 0.9.x until 1.0.0 (Stephan, 2027-01-01), so this API break is not a 0.10.0.
