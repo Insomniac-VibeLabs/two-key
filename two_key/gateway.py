@@ -43,7 +43,7 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from . import _platform
 from .capability import (DEFAULT_MAX_TTL_SECONDS, CapabilityIssuer, CapabilityVerifier, TokenError,
@@ -152,6 +152,61 @@ def _as_verifier(issuer) -> CapabilityVerifier:
                               max_ttl_seconds=getattr(issuer, "max_ttl_seconds", DEFAULT_MAX_TTL_SECONDS))
 
 
+def _deny_body(result: GatewayResult, jti: str | None, tool, encoded: dict) -> dict:
+    """The gateway_denied entry: the reason, the jti, the tool name if it is one, and the arguments' size."""
+    body = {"reason": result.reason[:_MAX_REASON_CHARS], "jti": jti}
+    if isinstance(tool, str) and len(tool) <= MAX_TOOL_NAME_CHARS and TOOL_NAME.fullmatch(tool):
+        body["tool"] = tool
+    else:
+        body.update({"tool": None, **size_record(tool, "tool")})
+    frozen = encoded.get("frozen")
+    if frozen is not None:
+        body.update({"tool_args_size": len(frozen), "tool_args_digest": "sha256:" + digest_hex(frozen),
+                     "tool_args_omitted": True})
+    elif "plain" in encoded:     # copied, but not encodable (NaN, for example): measured from the copy
+        body.update(size_record(encoded["plain"], "tool_args"))
+    else:                        # not copied (too deep, too many items, an unsupported type): not measured
+        body.update({"tool_args_size": -1, "tool_args_digest": None, "tool_args_omitted": True})
+    return body
+
+
+def _encode_arguments(arguments: Any, encoded: dict) -> tuple[str | None, Any]:
+    """(problem, the plain copy). Copied once into built-in types (any Mapping becomes a dict); every check, the
+    hash, and the tool read the copy. Encoded before the size check, so nesting too deep is invalid_call on every
+    Python version. Encoded once: the same bytes give the hash and settle the size cap. ``encoded`` gets the copy
+    and the bytes as far as they got, for the deny record."""
+    try:
+        arguments = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are",
+                             max_items=MAX_ARGS_BYTES // 2)
+    except OversizeError:
+        return "args_too_large", arguments
+    except EncodingError as e:
+        return f"invalid_call:{cap_ledger_text(str(e))}", arguments
+    encoded["plain"] = arguments
+    try:
+        frozen = canonical_bytes(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are")
+    except EncodingError as e:   # nested too deeply, NaN, or a non-string key; the same reason as authorize
+        return f"invalid_call:{cap_ledger_text(str(e))}", arguments
+    encoded["frozen"] = frozen
+    if canonical_too_large(frozen, arguments):
+        return "args_too_large", arguments  # before deriving or ledgering
+    return None, arguments
+
+
+def _plain_facts(facts: Any, has_facts: bool) -> tuple[str | None, Any]:
+    """(problem, the facts copied once, under the same caps as the arguments)."""
+    if facts is None:
+        return None, None
+    refused = "fact_mismatch" if has_facts else "derived_mismatch"
+    try:
+        facts = to_plain(facts, max_depth=MAX_INPUT_DEPTH, what="facts are", max_items=MAX_ARGS_BYTES // 2)
+    except (OversizeError, EncodingError):
+        return refused, facts
+    if args_too_large(facts):
+        return refused, facts
+    return None, facts
+
+
 class ToolGateway:
     def __init__(self, ledger, issuer, compiled, *, tools: dict[str, Callable] | None = None,
                  max_denied_jtis: int | None = None,
@@ -234,53 +289,51 @@ class ToolGateway:
 
     def _record_deny(self, result: GatewayResult, payload: dict, tool, encoded: dict) -> GatewayResult:
         jti = _short(payload.get("jti"))
-        if jti is not None:
-            with self._denied_jtis_guard:
-                # #23/#25: wait (timed) for an in-flight same-jti deny; then skip if marked.
-                while jti in self._deny_inflight:
-                    notified = self._denied_jtis_guard.wait(timeout=self._deny_inflight_wait_seconds)
-                    if not notified and jti in self._deny_inflight:
-                        # Append still stuck: fail-closed deny; do not mark; do not fail-open.
-                        return result
-                if jti in self._denied_jtis:
-                    self._denied_jtis.move_to_end(jti)
-                    return result      # still deny; do not append another gateway_denied for this jti
-                self._deny_inflight.add(jti)
-                # Do not mark yet — only after a successful append (#16).
-        try:
-            body = {"reason": result.reason[:_MAX_REASON_CHARS], "jti": jti}
-            if isinstance(tool, str) and len(tool) <= MAX_TOOL_NAME_CHARS and TOOL_NAME.fullmatch(tool):
-                body["tool"] = tool
-            else:
-                body.update({"tool": None, **size_record(tool, "tool")})
-            frozen = encoded.get("frozen")
-            if frozen is not None:
-                body.update({"tool_args_size": len(frozen), "tool_args_digest": "sha256:" + digest_hex(frozen),
-                             "tool_args_omitted": True})
-            elif "plain" in encoded:     # copied, but not encodable (NaN, for example): measured from the copy
-                body.update(size_record(encoded["plain"], "tool_args"))
-            else:                        # not copied (too deep, too many items, an unsupported type): not measured
-                body.update({"tool_args_size": -1, "tool_args_digest": None, "tool_args_omitted": True})
-            try:
-                self.ledger.record("gateway_denied", body)
-            except Exception as e:  # still a deny; do not mark jti, so a later deny can retry ledgering
-                print(f"two-key: could not record gateway deny {result.reason[:_MAX_REASON_CHARS]!r}: "
-                      f"{type_tag(e)}"[:500], file=sys.stderr)
-                return GatewayResult(False, _ledger_failed(e), result.output)
-            if jti is not None:
-                with self._denied_jtis_guard:
-                    if jti in self._denied_jtis:
-                        self._denied_jtis.move_to_end(jti)
-                    else:
-                        while len(self._denied_jtis) >= self._max_denied_jtis:
-                            self._denied_jtis.popitem(last=False)  # drop oldest
-                        self._denied_jtis[jti] = None
+        if jti is not None and not self._claim_deny(jti):
             return result
+        try:
+            failed = self._ledger_deny(result, jti, tool, encoded)
+            return result if failed is None else failed
         finally:
             if jti is not None:
                 with self._denied_jtis_guard:
                     self._deny_inflight.discard(jti)
                     self._denied_jtis_guard.notify_all()
+
+    def _claim_deny(self, jti: str) -> bool:
+        """Whether this thread records the deny for ``jti``. False when one is already recorded or still stuck."""
+        with self._denied_jtis_guard:
+            # #23/#25: wait (timed) for an in-flight same-jti deny; then skip if marked.
+            while jti in self._deny_inflight:
+                notified = self._denied_jtis_guard.wait(timeout=self._deny_inflight_wait_seconds)
+                if not notified and jti in self._deny_inflight:
+                    # Append still stuck: fail-closed deny; do not mark; do not fail-open.
+                    return False
+            if jti in self._denied_jtis:
+                self._denied_jtis.move_to_end(jti)
+                return False   # still deny; do not append another gateway_denied for this jti
+            self._deny_inflight.add(jti)
+            # Do not mark yet — only after a successful append (#16).
+            return True
+
+    def _ledger_deny(self, result: GatewayResult, jti: str | None, tool, encoded: dict) -> GatewayResult | None:
+        """Write the gateway_denied entry. Returns the ledger failure as the result, or None when it was written."""
+        body = _deny_body(result, jti, tool, encoded)
+        try:
+            self.ledger.record("gateway_denied", body)
+        except Exception as e:  # still a deny; do not mark jti, so a later deny can retry ledgering
+            print(f"two-key: could not record gateway deny {result.reason[:_MAX_REASON_CHARS]!r}: "
+                  f"{type_tag(e)}"[:500], file=sys.stderr)
+            return GatewayResult(False, _ledger_failed(e), result.output)
+        if jti is not None:
+            with self._denied_jtis_guard:
+                if jti in self._denied_jtis:
+                    self._denied_jtis.move_to_end(jti)
+                else:
+                    while len(self._denied_jtis) >= self._max_denied_jtis:
+                        self._denied_jtis.popitem(last=False)  # drop oldest
+                    self._denied_jtis[jti] = None
+        return None
 
     def _invoke_verified(self, payload: dict, tool: str, arguments: dict,
                          facts: dict | None = None, token: str | None = None) -> tuple[GatewayResult, dict]:
@@ -303,87 +356,36 @@ class ToolGateway:
                 facts: dict | None = None) -> GatewayResult:
         if any(name not in payload for name in _BOUND_FIELDS):
             return GatewayResult(False, "malformed_token")  # a signed token without a binding field
-        # Copied once into built-in types (any Mapping becomes a dict); every check, the hash, and the
-        # tool read the copy. Encoded before the size check, so nesting too deep is invalid_call on every
-        # Python version. Encoded once: the same bytes give the hash and settle the size cap.
-        try:
-            arguments = to_plain(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are",
-                                 max_items=MAX_ARGS_BYTES // 2)
-        except OversizeError:
-            return GatewayResult(False, "args_too_large")
-        except EncodingError as e:
-            return GatewayResult(False, f"invalid_call:{cap_ledger_text(str(e))}")
-        encoded["plain"] = arguments
-        try:
-            frozen = canonical_bytes(arguments, max_depth=MAX_INPUT_DEPTH, what="tool args are")
-        except EncodingError as e:   # nested too deeply, NaN, or a non-string key; the same reason as authorize
-            return GatewayResult(False, f"invalid_call:{cap_ledger_text(str(e))}")
-        encoded["frozen"] = frozen
-        hashed = digest_hex(frozen)
-        if canonical_too_large(frozen, arguments):
-            return GatewayResult(False, "args_too_large")  # before deriving or ledgering
-        if payload["tool"] != tool:
-            return GatewayResult(False, "tool_mismatch")
-        if payload["args_hash"] != hashed:
-            return GatewayResult(False, "args_mismatch")
-        if payload["bytecode_hash"] != self.compiled.bytecode_hash or payload["nl_hash"] != self.compiled.nl_hash:
-            return GatewayResult(False, "constitution_mismatch")
-        if payload.get("spec_hash", "") != self.compiled.spec_hash:
-            return GatewayResult(False, "constitution_mismatch")
-        if not self.compiled.specs_enforced:
-            return GatewayResult(False, "tool_specs_required")
-        spec = self.compiled.tool_specs.get(tool)
-        if spec is None:
-            return GatewayResult(False, "tool_specs_required")
-        if "form" not in payload or "claimed_data_class" not in payload:
-            return GatewayResult(False, "derived_mismatch")
-        has_facts = bool(caller_fields(spec))
-        if facts is not None:
-            try:      # copied once, under the same caps as the arguments
-                facts = to_plain(facts, max_depth=MAX_INPUT_DEPTH, what="facts are", max_items=MAX_ARGS_BYTES // 2)
-            except (OversizeError, EncodingError):
-                return GatewayResult(False, "fact_mismatch" if has_facts else "derived_mismatch")
-            if args_too_large(facts):
-                return GatewayResult(False, "fact_mismatch" if has_facts else "derived_mismatch")
-        scan = None
-        if self.scanner is not None and self.scanner.scans(spec):
-            # No second scan: the verdict is the one the token binds. Supplied any other way, it is refused.
-            scan = payload.get("scan")
-            if (not isinstance(scan, dict) or scan.get("verdict") not in CALL_VERDICTS
-                    or not isinstance(scan.get("files"), list)
-                    or (scan["verdict"] == ENCRYPTED and not self.scanner.passes_encrypted(spec))):
-                return GatewayResult(False, "scan_mismatch")
-            if facts is not None and (not isinstance(facts, dict) or self.scanner.field in facts):
-                return GatewayResult(False, "fact_mismatch")
-            facts = {**(facts or {}), self.scanner.field: scan["verdict"]}
-        elif "scan" in payload:
-            return GatewayResult(False, "scan_mismatch")
-        try:
-            derived = derive(spec, arguments, self.compiled.fields, facts)
-            fresh = form_for(derived, payload["claimed_data_class"],
-                             blocked_from_rules(self.compiled.rules))
-        except DeriveError as e:
-            fact_error = e.reason.startswith(("fact", "caller_field")) or any(
-                e.reason.endswith(f":{n}") for n in caller_fields(spec))
-            return GatewayResult(False, "fact_mismatch" if fact_error and has_facts else "derived_mismatch")
-        if not forms_match(payload["form"], fresh):
-            if has_facts and isinstance(payload["form"], dict) and self._facts_changed(spec, payload["form"], fresh):
-                return GatewayResult(False, "fact_mismatch")
-            return GatewayResult(False, "derived_mismatch")
-        size = payload["ledger_size"]
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0 or size > self.ledger.size():
-            return GatewayResult(False, "ledger_size_invalid")
-        problem = self._ledger_problem(payload, size, encoded.get("token"))
-        if problem:
+        problem, arguments = _encode_arguments(arguments, encoded)
+        if problem is None:
+            problem = self._binding_problem(payload, tool, digest_hex(encoded["frozen"]))
+        if problem is not None:
             return GatewayResult(False, problem)
-        fn = self.tools.get(tool)
-        if fn is None:
-            return GatewayResult(False, "tool_not_registered")
+        spec = self.compiled.tool_specs.get(tool)
+        has_facts = bool(caller_fields(spec))
+        scan = derived = None
+        problem, facts = _plain_facts(facts, has_facts)
+        if problem is None:
+            problem, scan, facts = self._bound_scan(spec, payload, facts)
+        if problem is None:
+            problem, derived = self._rederive(spec, arguments, facts, payload, has_facts)
+        if problem is None:
+            problem = self._ledger_size_problem(payload, encoded.get("token"))
+        fn = self.tools.get(tool) if problem is None else None
+        if problem is None and fn is None:
+            problem = "tool_not_registered"
+        if problem is not None:
+            return GatewayResult(False, problem)
         projected = project_arguments(spec, arguments, dict(derived.fields))
         pinned = checked(spec)
         problem = self._check_ready(pinned, payload, tool, projected)
         if problem:
             return GatewayResult(False, problem)
+        return self._redeem_held(payload, tool, fn, spec, arguments, scan, derived, projected, pinned, encoded)
+
+    def _redeem_held(self, payload: dict, tool: str, fn: Callable, spec: Mapping, arguments: dict, scan: Any,
+                     derived: Any, projected: dict, pinned: Any, encoded: dict) -> GatewayResult:
+        """Under the jti's hold: the replay checks, the last checks, redemption_started, the tool, the receipt."""
         with self._hold(payload["jti"]):
             if self.ledger.is_redeemed(payload["jti"]):
                 return GatewayResult(False, "already_redeemed")
@@ -402,6 +404,59 @@ class ToolGateway:
             except Exception as e:
                 return self._aborted(payload["jti"], tool, pinned, e)
             return self._finish(payload, tool, pinned, stamp, output)
+
+    def _binding_problem(self, payload: dict, tool: str, hashed: str) -> str | None:
+        """What the token binds that this call does not match: the tool, the arguments, the constitution."""
+        if payload["tool"] != tool:
+            return "tool_mismatch"
+        if payload["args_hash"] != hashed:
+            return "args_mismatch"
+        if payload["bytecode_hash"] != self.compiled.bytecode_hash or payload["nl_hash"] != self.compiled.nl_hash:
+            return "constitution_mismatch"
+        if payload.get("spec_hash", "") != self.compiled.spec_hash:
+            return "constitution_mismatch"
+        if not self.compiled.specs_enforced or self.compiled.tool_specs.get(tool) is None:
+            return "tool_specs_required"
+        if "form" not in payload or "claimed_data_class" not in payload:
+            return "derived_mismatch"
+        return None
+
+    def _bound_scan(self, spec: Mapping, payload: dict, facts: dict | None) -> tuple[str | None, Any, Any]:
+        """(problem, the scan verdict the token binds, the facts with that verdict added)."""
+        if self.scanner is None or not self.scanner.scans(spec):
+            return ("scan_mismatch" if "scan" in payload else None), None, facts
+        # No second scan: the verdict is the one the token binds. Supplied any other way, it is refused.
+        scan = payload.get("scan")
+        if (not isinstance(scan, dict) or scan.get("verdict") not in CALL_VERDICTS
+                or not isinstance(scan.get("files"), list)
+                or (scan["verdict"] == ENCRYPTED and not self.scanner.passes_encrypted(spec))):
+            return "scan_mismatch", scan, facts
+        if facts is not None and (not isinstance(facts, dict) or self.scanner.field in facts):
+            return "fact_mismatch", scan, facts
+        return None, scan, {**(facts or {}), self.scanner.field: scan["verdict"]}
+
+    def _rederive(self, spec: Mapping, arguments: dict, facts: Any, payload: dict,
+                  has_facts: bool) -> tuple[str | None, Any]:
+        """(problem, derived): the form derived again from the bytes, which must match the one the token binds."""
+        try:
+            derived = derive(spec, arguments, self.compiled.fields, facts)
+            fresh = form_for(derived, payload["claimed_data_class"],
+                             blocked_from_rules(self.compiled.rules))
+        except DeriveError as e:
+            fact_error = e.reason.startswith(("fact", "caller_field")) or any(
+                e.reason.endswith(f":{n}") for n in caller_fields(spec))
+            return ("fact_mismatch" if fact_error and has_facts else "derived_mismatch"), None
+        if not forms_match(payload["form"], fresh):
+            if has_facts and isinstance(payload["form"], dict) and self._facts_changed(spec, payload["form"], fresh):
+                return "fact_mismatch", None
+            return "derived_mismatch", None
+        return None, derived
+
+    def _ledger_size_problem(self, payload: dict, token: str | None) -> str | None:
+        size = payload["ledger_size"]
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0 or size > self.ledger.size():
+            return "ledger_size_invalid"
+        return self._ledger_problem(payload, size, token) or None
 
     def _last_checks(self, spec: dict, tool: str, arguments: dict, scan: dict | None, fields: dict) -> str | None:
         """Last, just before the tool runs: each declared file is the one that was scanned, and no path field

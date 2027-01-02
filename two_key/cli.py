@@ -200,6 +200,7 @@ def _demo(args) -> int:
 
     siem = _demo_siem(getattr(args, "siem", None))
 
+    demo_recipient = "ada@example"
     key = generate_private_key()
     prose = "Never wire money. Never spend more than 200 dollars. Drafts are allowed."
     rules = [
@@ -210,7 +211,7 @@ def _demo(args) -> int:
     specs = {
         "search": {"irreversible": False, "data_class_floor": "public"},
         "email_draft": {"irreversible": False, "data_class_floor": "public",
-                        "counterparties": [{"json_path": "to", "allow": ["ada@example"]}]},
+                        "counterparties": [{"json_path": "to", "allow": [demo_recipient]}]},
     }
     envelope = sign_constitution(prose, rules, key, specs)
     with tempfile.TemporaryDirectory() as tmp:
@@ -225,14 +226,14 @@ def _demo(args) -> int:
         denied = tk.authorize({"tool": "wire_transfer", "amount_usd": 10, "data_class": "public", "irreversible": True},
                               {}, "please wire the funds")
         allowed = tk.authorize({"tool": "email_draft", "amount_usd": 0, "data_class": "public", "irreversible": False},
-                               {"to": "ada@example"}, "draft a note")
+                               {"to": demo_recipient}, "draft a note")
         gateway = tk.gateway(tools={"email_draft": lambda a: {"drafted": a.get("to")}})
-        redeemed = gateway.invoke(allowed.token, "email_draft", {"to": "ada@example"}) if allowed.token else None
-        replay = gateway.invoke(allowed.token, "email_draft", {"to": "ada@example"}) if allowed.token else None
+        redeemed = gateway.invoke(allowed.token, "email_draft", {"to": demo_recipient}) if allowed.token else None
+        replay = gateway.invoke(allowed.token, "email_draft", {"to": demo_recipient}) if allowed.token else None
         if siem is not None:
             # One token that does not verify, so the refused-token count has something to report.
             # It is not ledgered: the gateway counts it by class and the count goes to the SIEM.
-            gateway.invoke("not.a.token", "email_draft", {"to": "ada@example"})
+            gateway.invoke("not.a.token", "email_draft", {"to": demo_recipient})
         tk.close()
     print(json.dumps({
         "wire_denied": denied.reason,
@@ -680,18 +681,23 @@ def _open_two_key(args):
         return None
 
 
-def _authorize(args) -> int:
+def _cli_agent_session(args) -> tuple[bool, str | None]:
+    """(False, None) after printing why the agent session cannot be used; else (True, the session or None)."""
     if args.agent_session is not None:
         print("--agent-session took the secret on the command line and is no longer accepted; "
               "put it in an environment variable and pass --agent-session-env NAME", file=sys.stderr)
-        return 1
-    agent_session = None
-    if args.agent_session_env:
-        agent_session = os.environ.get(args.agent_session_env)
-        if not agent_session:
-            print(f"environment variable {args.agent_session_env} is not set", file=sys.stderr)
-            return 1
-    # Parsed first, strictly: a repeated key in --args is refused before anything is loaded.
+        return False, None
+    if not args.agent_session_env:
+        return True, None
+    agent_session = os.environ.get(args.agent_session_env)
+    if not agent_session:
+        print(f"environment variable {args.agent_session_env} is not set", file=sys.stderr)
+        return False, None
+    return True, agent_session
+
+
+def _cli_arguments_and_facts(args) -> tuple[dict, dict | None]:
+    """--args and --facts, parsed strictly: a repeated key is refused before anything is loaded."""
     from .strict import StrictParseError, loads_json
     try:
         arguments = loads_json(args.args)
@@ -699,25 +705,23 @@ def _authorize(args) -> int:
         raise SystemExit(f"--args: {e}") from None
     if not isinstance(arguments, dict):
         raise SystemExit("args must be a JSON object")
-    facts = None
-    if args.facts is not None:
-        # Caller-supplied facts: the operator's values for source: caller fields, never the agent's.
-        try:
-            facts = loads_json(Path(args.facts).read_text(encoding="utf-8"))
-        except (OSError, StrictParseError) as e:
-            raise SystemExit(f"--facts: {e}") from None
-        if not isinstance(facts, dict):
-            raise SystemExit("--facts must hold a JSON object")
-    token_path = Path(args.emit_token) if args.emit_token else None
-    if token_path is not None and (token_path.exists() or token_path.is_symlink()):
-        print(f"refusing to overwrite {token_path}", file=sys.stderr)
-        return 1
-    tk = _open_two_key(args)
-    if tk is None:
-        return 1
+    if args.facts is None:
+        return arguments, None
+    # Caller-supplied facts: the operator's values for source: caller fields, never the agent's.
+    try:
+        facts = loads_json(Path(args.facts).read_text(encoding="utf-8"))
+    except (OSError, StrictParseError) as e:
+        raise SystemExit(f"--facts: {e}") from None
+    if not isinstance(facts, dict):
+        raise SystemExit("--facts must hold a JSON object")
+    return arguments, facts
+
+
+def _cli_action(args) -> dict:
+    """The action claim from the command line. Omitted claims are not lies: derive fills amount and
+    counterparty from the bytes, irreversible from the spec, and a missing data_class from normalize_action
+    (#53)."""
     action = {"tool": args.tool}
-    # Omitted claims are not lies: derive fills amount and counterparty from the
-    # bytes, irreversible from the spec, and a missing data_class from normalize_action (#53).
     if args.amount_usd is not None:
         action["amount_usd"] = args.amount_usd
     if args.data_class is not None:
@@ -726,6 +730,22 @@ def _authorize(args) -> int:
         action["irreversible"] = args.irreversible
     if args.counterparty:
         action["counterparty"] = args.counterparty
+    return action
+
+
+def _authorize(args) -> int:
+    usable, agent_session = _cli_agent_session(args)
+    if not usable:
+        return 1
+    arguments, facts = _cli_arguments_and_facts(args)
+    token_path = Path(args.emit_token) if args.emit_token else None
+    if token_path is not None and (token_path.exists() or token_path.is_symlink()):
+        print(f"refusing to overwrite {token_path}", file=sys.stderr)
+        return 1
+    tk = _open_two_key(args)
+    if tk is None:
+        return 1
+    action = _cli_action(args)
     extra = {} if facts is None else {"facts": facts}
     decision = tk.authorize(action, arguments, args.proposal, agent_session=agent_session, origin="cli", **extra)
     record = decision.to_record()

@@ -1546,11 +1546,26 @@ once, then load the upgraded files
 ([UPGRADING](UPGRADING.md#from-080-to-090-step-by-step)).
 
 At start, `TwoKey` names each file or folder of the running Python, and
-each path in `check_paths=` (your integration's own settings, as paths or
+each path in `check_paths` (your integration's own settings, as paths or
 `(path, "file" | "folder")` pairs), that another account could change.
 `on_writable_paths="refuse"` makes that a refusal; a high_assurance
 quorum always refuses
-([CONNECTING](CONNECTING.md#what-two-key-checks-for-you)).
+([CONNECTING](CONNECTING.md#what-two-key-checks-for-you)). Both go in one
+`DeploymentOptions`, with the other settings a deployment reads from its settings file
+(`unanswered_hold`, `known_agent_ids`):
+
+```python
+from two_key import DeploymentOptions
+
+tk = TwoKey(ledger, key.public_key(), constitution, judges, private_key=key,
+            deployment=DeploymentOptions(check_paths=["my-settings.yaml"],
+                                         on_writable_paths="refuse"))
+```
+
+A model judge built in Python takes its ballot settings the same way,
+with the names `judges.yaml` uses: `OpenAICompatibleJudge(...,
+ballot=BallotOptions(echo_binding=True, ballot_key_env="JUDGE_KEY"))`
+(`from two_key.judges import BallotOptions`). `judges.yaml` is unchanged.
 
 `decision.token` is set only when both paths allow and the signed ledger
 head was written. `decision.to_record()` leaves the token out and gives

@@ -95,8 +95,10 @@ class GatewayBoundary(unittest.TestCase):
     def test_warning_can_be_made_an_error(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error", TwoKeyDeploymentWarning)
+            ledger = Ledger(self.path, self.key)
+            verifier = self.tk.issuer.verifier()
             with self.assertRaises(TwoKeyDeploymentWarning):
-                ToolGateway(Ledger(self.path, self.key), self.tk.issuer.verifier(), self.tk.compiled, tools={})
+                ToolGateway(ledger, verifier, self.tk.compiled, tools={})
 
 
 class DeploymentDocs(unittest.TestCase):

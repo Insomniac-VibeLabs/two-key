@@ -102,7 +102,7 @@ class Base(unittest.TestCase):
         with quiet():
             return self.tk.authorize({"tool": tool, "data_class": "personal"}, args, "store the file"), args
 
-    def scans(self):
+    def _scans(self):
         return [e.body for e in self.tk.ledger.entries if e.kind == "scan"]
 
 
@@ -113,13 +113,13 @@ class Verdicts(Base):
                 self.make(ScanResult.flagged("encrypted", scanner="av"), stance=stance)
                 d, args = self.call("vault_upload")
                 self.assertTrue(d.allowed, d.reason)
-                self.assertEqual((self.scans()[-1]["verdict"], self.scans()[-1]["categories"]),
+                self.assertEqual((self._scans()[-1]["verdict"], self._scans()[-1]["categories"]),
                                  ("encrypted", ["encrypted"]))
                 r = self.gw.invoke(d.token, "vault_upload", args)
                 self.assertTrue(r.allowed, r.reason)
                 d, _ = self.call("send_email")
-                self.assertEqual(self.scans()[-1]["verdict"], "flagged")
-                self.assertEqual(self.scans()[-1]["categories"], ["encrypted"])
+                self.assertEqual(self._scans()[-1]["verdict"], "flagged")
+                self.assertEqual(self._scans()[-1]["categories"], ["encrypted"])
                 self.assertEqual(d.allowed, stance == "monitor", d.reason)
 
     def test_encrypted_with_any_other_finding_is_flagged(self):
@@ -128,7 +128,7 @@ class Verdicts(Base):
                 self.make(ScanResult.flagged("encrypted", other))
                 d, _ = self.call("vault_upload")
                 self.assertFalse(d.allowed)
-                self.assertEqual(self.scans()[-1]["verdict"], "flagged")
+                self.assertEqual(self._scans()[-1]["verdict"], "flagged")
         self.make(combine([ScanResult.flagged("encrypted"), ScanResult.flagged()]))
         self.assertEqual(self.call("vault_upload")[0].allowed, False)
 
@@ -140,15 +140,15 @@ class Verdicts(Base):
                 self.make(result, stance=stance)
                 d, _ = self.call("vault_upload")
                 self.assertEqual(d.allowed, allowed, d.reason)
-                self.assertEqual((self.scans()[-1]["verdict"], self.scans()[-1]["categories"]), ("unavailable", []))
+                self.assertEqual((self._scans()[-1]["verdict"], self._scans()[-1]["categories"]), ("unavailable", []))
                 d, _ = self.call("send_email")
                 self.assertFalse(d.allowed)
-                self.assertEqual(self.scans()[-1]["verdict"], "flagged")
+                self.assertEqual(self._scans()[-1]["verdict"], "flagged")
 
     def test_a_scanner_cannot_answer_the_verdict_encrypted_itself(self):
         self.make(ScanResult("encrypted"))
         d, _ = self.call("vault_upload")
-        self.assertEqual((self.scans()[-1]["verdict"], self.scans()[-1]["error"]), ("unavailable", "invalid_result"))
+        self.assertEqual((self._scans()[-1]["verdict"], self._scans()[-1]["error"]), ("unavailable", "invalid_result"))
 
     def test_the_judges_see_the_verdict_with_the_arguments(self):
         self.make(ScanResult.flagged("encrypted"))
@@ -182,10 +182,15 @@ class Verdicts(Base):
 class Configuration(Base):
     def refused(self, specs, fields, pattern):
         env = sign_constitution("p", TOOLS, self.key, specs, fields=fields)
+        ledger = Ledger(self.dir / f"refused{id(specs)}", self.key)
+        public = self.key.public_key()
+        constitution = verify_signed(env, self.key.public_key())
+        judges = [FixedJudge("a", "yes")]
+        scanner = Scanner(Fixed(ScanResult.clean()))
         with quiet(), self.assertRaisesRegex(TwoKeyConfigError, pattern):
-            TwoKey(Ledger(self.dir / f"refused{id(specs)}", self.key), self.key.public_key(),
-                   verify_signed(env, self.key.public_key()), [FixedJudge("a", "yes")], allow_test_doubles=True,
-                   monitored_agent=TEST_AGENT, scanner=Scanner(Fixed(ScanResult.clean())))
+            TwoKey(ledger, public,
+                   constitution, judges, allow_test_doubles=True,
+                   monitored_agent=TEST_AGENT, scanner=scanner)
 
     def test_the_fourth_value_comes_with_a_tool_that_passes_and_only_then(self):
         three = {"scan": {**FIELDS["scan"], "values": ["clean", "flagged", "unavailable"]}}
@@ -215,8 +220,9 @@ class Configuration(Base):
                                 {"scan": {"type": "string", "max_length": 20, "default": "clean",
                                           "source": "caller"}}, "only the scan field takes encrypted")}
         for name, (mapping, fields, pattern) in bad.items():
+            specs = spec(mapping)
             with self.subTest(name), self.assertRaisesRegex(ConstitutionError, pattern):
-                sign_constitution("p", TOOLS, self.key, spec(mapping), fields=fields)
+                sign_constitution("p", TOOLS, self.key, specs, fields=fields)
 
     def test_the_mark_is_signed_kept_and_reported(self):
         env = sign_constitution("p", TOOLS, self.key, SPECS, fields=FIELDS)

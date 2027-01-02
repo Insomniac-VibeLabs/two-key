@@ -370,14 +370,16 @@ class Webhook(unittest.TestCase):
 
     def test_a_redirect_is_a_failure_and_is_not_followed(self):
         port, posts = self.server(status=302, location="https://elsewhere.test/ingest")
+        sink = self.sink(port)
         with self.assertRaisesRegex(SiemError, "redirected"):
-            self.sink(port).send([MESSAGE])
+            sink.send([MESSAGE])
         self.assertEqual(len(posts), 1)
 
     def test_a_refused_batch_is_a_siem_error(self):
         port, _ = self.server(status=503)
+        sink = self.sink(port)
         with self.assertRaisesRegex(SiemError, "HTTP 503"):
-            self.sink(port).send([MESSAGE])
+            sink.send([MESSAGE])
 
     def test_an_unknown_authority_is_refused(self):
         port, _ = self.server()

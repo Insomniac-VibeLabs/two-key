@@ -65,6 +65,7 @@ from .base import Judge
 from .credentials import (BasicAuthCredential, CallbackTokenProvider, CredentialProvider, EnvApiKey, KeyringApiKey,
                           NoCredential)
 from .gemini import GeminiJudge
+from .llm import BallotOptions
 from .ollama import OllamaJudge
 from .openai_compat import OpenAICompatibleJudge
 
@@ -113,9 +114,8 @@ def _hook(spec: Any) -> Callable:
         raise JudgeConfigError(f"cannot import hook {spec!r}: {e}") from e
 
 
-def build_credential(auth: Any) -> CredentialProvider:
-    if auth is None:
-        return NoCredential()
+def _auth_type(auth: Any) -> str:
+    """The auth block's type, after refusing secrets written in the file and keys the type does not take."""
     if not isinstance(auth, dict) or "type" not in auth:
         raise JudgeConfigError("auth must be a mapping with a 'type'")
     t = auth["type"]
@@ -128,6 +128,13 @@ def build_credential(auth: Any) -> CredentialProvider:
         # A misspelled key (vars:, servce:) must not be dropped silently (#52).
         raise JudgeConfigError(f"auth type {t} takes only {sorted(allowed - {'type'}) or 'type'}, not "
                                f"{sorted(map(str, set(auth) - allowed))}")
+    return t
+
+
+def build_credential(auth: Any) -> CredentialProvider:
+    if auth is None:
+        return NoCredential()
+    t = _auth_type(auth)
     if t == "none":
         return NoCredential()
     if t == "env":
@@ -149,7 +156,8 @@ def build_credential(auth: Any) -> CredentialProvider:
     raise JudgeConfigError(f"unknown auth type {t!r}")
 
 
-def build_judge(spec: dict, transport=None) -> Judge:
+def _judge_type_and_model(spec: Any) -> tuple[str, str]:
+    """A judge entry's adapter type and model, after refusing unknown keys, placeholders, and a ballot key."""
     if not isinstance(spec, dict):
         raise JudgeConfigError("each judge must be a mapping")
     extra = set(spec) - JUDGE_KEYS
@@ -166,15 +174,32 @@ def build_judge(spec: dict, transport=None) -> Judge:
     env_name = spec.get("ballot_key_env")
     if env_name is not None and (not isinstance(env_name, str) or not env_name or env_name.startswith("REPLACE_")):
         raise JudgeConfigError(f"judge {spec.get('id')!r}: ballot_key_env must name an environment variable")
+    return t, model
+
+
+def _set_tenant_and_upstream(judge: Judge, spec: dict) -> None:
+    from ..identity import IdentityError, validate_tenant, validate_upstream
+    try:
+        judge.tenant = validate_tenant(spec.get("tenant"), f"judge {spec.get('id')!r}") or None
+        # where a proxy forwards; operator-attested, ledgered, not verified
+        judge.upstream = sorted(validate_upstream(spec.get("upstream"), f"judge {spec.get('id')!r}")) or None
+    except IdentityError as e:
+        raise JudgeConfigError(str(e)) from None
+
+
+def build_judge(spec: dict, transport=None) -> Judge:
+    t, model = _judge_type_and_model(spec)
     kw: dict[str, Any] = {
         "judge_id": spec.get("id"), "provider": spec.get("provider", DEFAULT_PROVIDER[t]), "model": model,
         "credential": build_credential(spec.get("auth")), "transport": transport,
     }
     for k in ("base_url", "timeout", "auth_header", "allow_insecure_http", "json_mode", "max_tokens",
-              "maker", "local_weights", "weights_sha256", "echo_binding", "ballot_key_env", "receives_proposal",
-              "response_format", "reasoning_effort"):
+              "maker", "local_weights", "weights_sha256", "response_format", "reasoning_effort"):
         if k in spec:
             kw[k] = spec[k]
+    ballot = {k: spec[k] for k in ("echo_binding", "ballot_key_env", "receives_proposal") if k in spec}
+    if ballot:
+        kw["ballot"] = BallotOptions(**ballot)
     if t == "openai_compatible" and "base_url" not in kw:
         raise JudgeConfigError(f"judge {spec.get('id')!r}: openai_compatible requires base_url")
     try:
@@ -182,13 +207,7 @@ def build_judge(spec: dict, transport=None) -> Judge:
     except (TypeError, ValueError) as e:
         raise JudgeConfigError(f"judge {spec.get('id')!r}: {e}") from e
     if "tenant" in spec or "upstream" in spec:
-        from ..identity import IdentityError, validate_tenant, validate_upstream
-        try:
-            judge.tenant = validate_tenant(spec.get("tenant"), f"judge {spec.get('id')!r}") or None
-            # where a proxy forwards; operator-attested, ledgered, not verified
-            judge.upstream = sorted(validate_upstream(spec.get("upstream"), f"judge {spec.get('id')!r}")) or None
-        except IdentityError as e:
-            raise JudgeConfigError(str(e)) from None
+        _set_tenant_and_upstream(judge, spec)
     return judge
 
 

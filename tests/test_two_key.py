@@ -132,8 +132,9 @@ class CoreTests(unittest.TestCase):
         key = generate_private_key()
         env = sign_constitution(PROSE, RULES, key, SPECS)
         env["signature"] = "aa"
+        public = key.public_key()
         with self.assertRaisesRegex(ConstitutionSignatureError, "^constitution signature failed"):
-            verify_signed(env, key.public_key())
+            verify_signed(env, public)
 
     def test_schema_400_falls_back_once(self):
         class Rec:
@@ -231,8 +232,9 @@ class CoreTests(unittest.TestCase):
             _, tk = _engine(tmp)
             witness = tk.ledger.witness_path
             witness.unlink()
-            with self.assertRaises(LedgerError):
+            with self.assertRaises(LedgerError):     # append refuses before it writes
                 tk.ledger.append("revocation", {"reason": "stop"})
+            with self.assertRaises(LedgerError):
                 tk.ledger.checkpoint()
 
     def test_encrypted_ledger_reloads_in_second_process(self):
@@ -374,9 +376,11 @@ class CoreTests(unittest.TestCase):
             env = sign_constitution(PROSE, RULES, key, SPECS)
             ledger = Ledger(Path(tmp, "ledger"), key)
             constitution = verify_signed(env, key.public_key())
+            public = key.public_key()
+            quorum = QuorumPolicy.high_assurance(required_yes=2)
             with self.assertRaises(QuorumConfigError):
-                TwoKey(ledger, key.public_key(), constitution, same, private_key=key,
-                       quorum=QuorumPolicy.high_assurance(required_yes=2), allow_test_doubles=True, monitored_agent=TEST_AGENT)
+                TwoKey(ledger, public, constitution, same, private_key=key,
+                       quorum=quorum, allow_test_doubles=True, monitored_agent=TEST_AGENT)
             tk = TwoKey(ledger, key.public_key(), constitution, same, private_key=key,
                         quorum=QuorumPolicy(required_yes=2), allow_test_doubles=True, monitored_agent=TEST_AGENT)
             decision = tk.authorize(

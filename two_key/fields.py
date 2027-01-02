@@ -650,18 +650,23 @@ def not_applicable_notes(rules: list, tool_specs: Mapping[str, Mapping[str, Any]
             continue
         for tool in sorted(tool_specs):
             marked = sorted(set(body) - set(field_mappings(tool_specs[tool])))
-            if not marked:
-                continue
-            given = ", ".join(f"{n}={json.dumps(registry[n]['default'])}" for n in marked)
-            denies = False
-            if len(marked) == len(body):
-                denies = all(_HOLDS[op](registry[n]["default"], lit) for n in body for op, lit in body[n].items())
-                effect = "always denies it" if denies else "never denies it"
-            else:
-                effect = "reads that default"
-            out.append((denies, f"rule {rule.get('id')!r}: tool {tool!r} marks {', '.join(marked)} "
-                                f"not_applicable (default {given}), so the rule {effect}"))
+            if marked:
+                out.append(_not_applicable_note(rule, body, tool, marked, registry))
     return out
+
+
+def _not_applicable_note(rule: Mapping, body: Mapping, tool: str, marked: list,
+                         registry: Mapping[str, Mapping[str, Any]]) -> tuple[bool, str]:
+    """(warn, text) for one rule and one tool that marks the fields in ``marked`` not_applicable."""
+    given = ", ".join(f"{n}={json.dumps(registry[n]['default'])}" for n in marked)
+    denies = False
+    if len(marked) == len(body):
+        denies = all(_HOLDS[op](registry[n]["default"], lit) for n in body for op, lit in body[n].items())
+        effect = "always denies it" if denies else "never denies it"
+    else:
+        effect = "reads that default"
+    return denies, (f"rule {rule.get('id')!r}: tool {tool!r} marks {', '.join(marked)} "
+                    f"not_applicable (default {given}), so the rule {effect}")
 
 
 def _looks_like_id(path: str) -> bool:
@@ -680,6 +685,11 @@ def case_warnings(rules: list, tool_specs: Mapping[str, Mapping[str, Any]],
     - A case-insensitive ``string`` field mapped to a path that looks like an identifier (``id``, ``*_id``,
       ``*Id``): the tool receives it lower-cased, which a case-sensitive system of record refuses.
     """
+    return (_exact_case_warnings(rules, registry) + _id_path_warnings(tool_specs, registry)
+            + _path_case_warnings(rules, registry))
+
+
+def _exact_case_warnings(rules: list, registry: Mapping[str, Mapping[str, Any]]) -> list[str]:
     out: list[str] = []
     for rule in rules:
         body = rule.get("deny_if_fields") if isinstance(rule, Mapping) else None
@@ -688,6 +698,12 @@ def case_warnings(rules: list, tool_specs: Mapping[str, Mapping[str, Any]],
                 out.append(f"rule {rule.get('id')!r}: {name} is case: exact and the rule lists values to deny "
                            "(eq/in), so a case variant of a listed value does not match. Write it with neq or "
                            "not_in (values to allow), or be sure the tool treats letter case as significant")
+    return out
+
+
+def _id_path_warnings(tool_specs: Mapping[str, Mapping[str, Any]],
+                      registry: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    out: list[str] = []
     for tool in sorted(tool_specs):
         for name, entry in sorted(field_mappings(tool_specs[tool]).items()):
             defn = registry.get(name, {})
@@ -697,7 +713,7 @@ def case_warnings(rules: list, tool_specs: Mapping[str, Mapping[str, Any]],
                 out.append(f"tool {tool!r}: the string field {name} maps {path!r}, which looks like an identifier; "
                            "the tool receives it lower-cased. If the tool's ids are case-sensitive, declare "
                            f"{name} with case: exact")
-    return out + _path_case_warnings(rules, registry)
+    return out
 
 
 def _path_case_warnings(rules: list, registry: Mapping[str, Mapping[str, Any]]) -> list[str]:

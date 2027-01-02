@@ -88,14 +88,16 @@ class ToPlain(unittest.TestCase):
         self.assertIs(type(out["a"][1]["b"][0]), str)
 
     def test_refusals(self):
+        value = Small({1: "x"})
         with self.assertRaisesRegex(EncodingError, "^canonical object keys must be strings$"):
-            to_plain(Small({1: "x"}))
+            to_plain(value)
         with self.assertRaisesRegex(EncodingError, "^unsupported_type$"):
             to_plain({"a": object()})
         with self.assertRaisesRegex(EncodingError, "^tool args are nested too deeply$"):
             to_plain({"a": {"b": 1}}, max_depth=1, what="tool args are")
+        value = Endless()
         with self.assertRaisesRegex(OversizeError, "^value is too large$"):
-            to_plain(Endless(), max_items=1000)
+            to_plain(value, max_items=1000)
 
     def test_sizer_never_measures_str_or_repr(self):
         self.assertTrue(args_too_large(Small({"q": "x"})))   # not JSON: unmeasurable, so too large

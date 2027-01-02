@@ -72,7 +72,7 @@ class BackupFixture(unittest.TestCase):
                                    iterations=kwargs.pop("iterations", FAST), **kwargs)
         return result, err.getvalue()
 
-    def bundles(self):
+    def _bundles(self):
         return {role: _decrypt((self.out / name).read_bytes(), PHRASES[role], role)
                 for role, name in BUNDLE_NAMES.items()}
 
@@ -84,7 +84,7 @@ class ExportShape(BackupFixture):
         self.assertEqual(result["alg"], ALG)
         self.assertEqual(result["format"], FORMAT)
         self.assertEqual(result["iterations"], FAST)
-        opened = self.bundles()
+        opened = self._bundles()
         self.assertEqual(set(opened["principal"]["files"]), {"principal.pem", "capability.pem"})
         self.assertEqual(set(opened["witness"]["files"]), {"witness.pem"})
         self.assertIn("ledger.key", opened["ledger"]["files"])
@@ -230,7 +230,7 @@ class VerifyAndPassphrase(BackupFixture):
     def test_payload_rejects_an_extra_field_and_a_boolean_version(self):
         from two_key.backup import BACKUP_VERSION, PAYLOAD_FORMAT, _check_payload
         self.export()
-        opened = self.bundles()["witness"]
+        opened = self._bundles()["witness"]
         pem = opened["files"]["witness.pem"]
         payload = {
             "format": PAYLOAD_FORMAT,
@@ -303,7 +303,7 @@ class Restore(BackupFixture):
         self.assertEqual(Ledger(self.ledger, self.key).size(), newer)
         # Roll the directory back by hand and leave the current anchor. That must not open,
         # and restore must not fix it by deleting the anchor.
-        opened = self.bundles()
+        opened = self._bundles()
         for name in ("entries.jsonl", "head.json", "keywrap.json"):
             (self.ledger / name).write_bytes(opened["ledger"]["files"][name])
         with self.assertRaisesRegex(LedgerError, "ledger_rolled_back") as raised:
@@ -453,7 +453,7 @@ class StampKey(BackupFixture):
     def test_export_carries_it_and_restore_puts_it_and_its_public_file_back(self):
         result, _ = self.export()
         self.assertEqual(result["fingerprints"]["stamp"], self.fingerprint)
-        principal = self.bundles()["principal"]["files"]
+        principal = self._bundles()["principal"]["files"]
         self.assertEqual(principal["stamp.pem"], self.stamp.read_bytes())
         public = self.stamp.with_name("stamp.pub.pem")
         self.stamp.unlink()
@@ -468,7 +468,7 @@ class StampKey(BackupFixture):
     def test_a_deployment_without_one_backs_up_as_before(self):
         self.stamp.unlink()
         self.export()
-        self.assertNotIn("stamp.pem", self.bundles()["principal"]["files"])
+        self.assertNotIn("stamp.pem", self._bundles()["principal"]["files"])
 
     def test_a_stamp_key_that_is_not_the_pinned_one_or_is_missing_is_rejected(self):
         self.export()

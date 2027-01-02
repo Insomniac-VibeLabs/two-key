@@ -22,7 +22,7 @@ from unittest import mock
 from perm import chmod
 from two_key import _platform, writable
 from two_key.constitution import sign_constitution, verify_signed
-from two_key.core import TwoKey, TwoKeyConfigError
+from two_key.core import DeploymentOptions, TwoKey, TwoKeyConfigError
 from two_key.keys import generate_private_key
 from two_key.ledger import Ledger
 from two_key.mcp_proxy.config import ProxyConfigError, parse_proxy_config
@@ -211,15 +211,15 @@ class AtStart(Fixture):
 
     @NO_RUNTIME
     def test_clean_paths_start_quietly(self, _):
-        self.start(check_paths=[self.file(mode=0o600), self.dir])
+        self.start(deployment=DeploymentOptions(check_paths=[self.file(mode=0o600), self.dir]))
         self.assertNotIn("writable_path", self.err)
-        self.start(judges=HIGH, quorum=self.high(), check_paths=[self.file("b.yaml", mode=0o600)])
+        self.start(judges=HIGH, quorum=self.high(), deployment=DeploymentOptions(check_paths=[self.file("b.yaml", mode=0o600)]))
         self.assertNotIn("writable_path", self.err)
 
     @NO_RUNTIME
     def test_warn_names_the_path_and_starts(self, _):
         path = self.file(mode=0o666)
-        tk = self.start(check_paths=[path])
+        tk = self.start(deployment=DeploymentOptions(check_paths=[path]))
         self.assertIn(f"two-key: WARNING: writable_path: {real(path)}: ", self.err)
         self.assertIn("docs/CONNECTING.md", self.err)
         d = tk.authorize({"tool": "lookup", "data_class": "public"}, {}, "look up")
@@ -228,11 +228,12 @@ class AtStart(Fixture):
     @NO_RUNTIME
     def test_refuse_and_high_assurance_do_not_start_and_write_nothing(self, _):
         path = self.file(mode=0o666)
-        for kw in ({"on_writable_paths": "refuse"}, {"judges": HIGH, "quorum": self.high()},
-                   {"judges": HIGH, "quorum": self.high(), "on_writable_paths": "refuse"}):
-            with self.subTest(kw=sorted(kw)):
+        for mode, kw in (("refuse", {}), (None, {"judges": HIGH, "quorum": self.high()}),
+                         ("refuse", {"judges": HIGH, "quorum": self.high()})):
+            with self.subTest(mode=mode, kw=sorted(kw)):
+                deployment = DeploymentOptions(check_paths=[path], on_writable_paths=mode)
                 with self.assertRaises(TwoKeyConfigError) as raised:
-                    self.start(check_paths=[path], **kw)
+                    self.start(deployment=deployment, **kw)
                 why = "high_assurance" if "quorum" in kw else "on_writable_paths: refuse"
                 self.assertIn(f"writable_path: {real(path)}: ", str(raised.exception))
                 self.assertIn(f"{why} refuses to start", str(raised.exception))
@@ -241,15 +242,16 @@ class AtStart(Fixture):
 
     @NO_RUNTIME
     def test_high_assurance_does_not_take_warn(self, _):
+        quorum = self.high()
         with self.assertRaisesRegex(TwoKeyConfigError, "high_assurance refuses .* remove on_writable_paths: warn"):
-            self.start(judges=HIGH, quorum=self.high(), on_writable_paths="warn")
+            self.start(judges=HIGH, quorum=quorum, deployment=DeploymentOptions(on_writable_paths="warn"))
 
     @NO_RUNTIME
     def test_bad_settings(self, _):
         with self.assertRaisesRegex(TwoKeyConfigError, "on_writable_paths: expected one of"):
-            self.start(on_writable_paths="off")
+            self.start(deployment=DeploymentOptions(on_writable_paths="off"))
         with self.assertRaisesRegex(TwoKeyConfigError, "check_paths: .* expected file or folder"):
-            self.start(check_paths=[(self.dir, "parent")])
+            self.start(deployment=DeploymentOptions(check_paths=[(self.dir, "parent")]))
 
     def test_the_interpreter_is_checked_without_being_asked(self):
         open_folder = self.folder("site", 0o777)

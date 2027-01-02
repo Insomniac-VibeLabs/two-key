@@ -78,6 +78,36 @@ def loads_json(text: str | bytes) -> Any:
 _LOADER = None
 
 
+def _construct_mapping(loader, node, deep=False):
+    """A YAML mapping, refusing a repeated key and the merge key ``<<``."""
+    seen = set()
+    for key_node, _ in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            raise StrictParseError(f"YAML merge key '<<' at line {key_node.start_mark.line + 1} is refused: "
+                                   "which value wins is not visible in the text; write the keys out")
+        key = loader.construct_object(key_node, deep=True)
+        try:
+            if key in seen:
+                raise DuplicateKeyError(key, f" at line {key_node.start_mark.line + 1}")
+            seen.add(key)
+        except TypeError:
+            pass  # unhashable key: construct_mapping refuses it below
+    return loader.construct_mapping(node, deep=deep)
+
+
+def _construct_int(loader, node):
+    """A YAML integer, held to the same digit and size limits as JSON."""
+    import yaml
+    # Count digits before converting (a long decimal raises ValueError on 3.11+), then bound the value
+    # (hex, octal, and binary forms convert without that limit).
+    if sum(c.isdigit() for c in loader.construct_scalar(node)) > MAX_INT_DIGITS:
+        raise _integer_too_large()
+    value = yaml.SafeLoader.construct_yaml_int(loader, node)
+    if _int_too_large(value):
+        raise _integer_too_large()
+    return value
+
+
 def _strict_loader():
     global _LOADER
     if _LOADER is not None:
@@ -87,33 +117,8 @@ def _strict_loader():
     class StrictSafeLoader(yaml.SafeLoader):
         """SafeLoader that refuses a key repeated in one mapping (YAML 1.2 says keys are unique)."""
 
-    def construct_mapping(loader, node, deep=False):
-        seen = set()
-        for key_node, _ in node.value:
-            if key_node.tag == "tag:yaml.org,2002:merge":
-                raise StrictParseError(f"YAML merge key '<<' at line {key_node.start_mark.line + 1} is refused: "
-                                       "which value wins is not visible in the text; write the keys out")
-            key = loader.construct_object(key_node, deep=True)
-            try:
-                if key in seen:
-                    raise DuplicateKeyError(key, f" at line {key_node.start_mark.line + 1}")
-                seen.add(key)
-            except TypeError:
-                pass  # unhashable key: construct_mapping refuses it below
-        return loader.construct_mapping(node, deep=deep)
-
-    def construct_int(loader, node):
-        # Count digits before converting (a long decimal raises ValueError on 3.11+), then bound the value
-        # (hex, octal, and binary forms convert without that limit).
-        if sum(c.isdigit() for c in loader.construct_scalar(node)) > MAX_INT_DIGITS:
-            raise _integer_too_large()
-        value = yaml.SafeLoader.construct_yaml_int(loader, node)
-        if _int_too_large(value):
-            raise _integer_too_large()
-        return value
-
-    StrictSafeLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping)
-    StrictSafeLoader.add_constructor("tag:yaml.org,2002:int", construct_int)
+    StrictSafeLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+    StrictSafeLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
     _LOADER = StrictSafeLoader
     return _LOADER
 

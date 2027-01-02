@@ -32,8 +32,9 @@ class Overlap(unittest.TestCase):
     def test_overlapping_payload_paths_are_refused(self):
         key = generate_private_key()
         for path in ("meta", "meta.amt", "meta.amt.x", "to", "to.name", "to.name.first", "cur", "cur.code"):
+            specs = spec([{"json_path": path}])
             with self.assertRaisesRegex(ConstitutionError, "overlaps the field path|duplicate path"):
-                sign_constitution("p", RULES, key, spec([{"json_path": path}]))
+                sign_constitution("p", RULES, key, specs)
         env = sign_constitution("p", RULES, key, spec([{"json_path": "memo"}, {"json_path": "meta2"},
                                                          {"json_path": "to_name"}]))
         self.assertTrue(verify_signed(env, key.public_key()).tool_specs["pay"]["payload"])
@@ -42,8 +43,9 @@ class Overlap(unittest.TestCase):
         key = generate_private_key()
         for path in ("TO.name", "To", "to.NAME.first", "META", "Meta.Amt", "CUR", "Cur.code"):
             with self.subTest(path=path):
+                specs = spec([{"json_path": path}])
                 with self.assertRaisesRegex(ConstitutionError, "overlaps the field path"):
-                    sign_constitution("p", RULES, key, spec([{"json_path": path}]))
+                    sign_constitution("p", RULES, key, specs)
 
     def test_a_signed_case_variant_overlap_does_not_load(self):
         from two_key.canonical import canonical_bytes
@@ -52,8 +54,9 @@ class Overlap(unittest.TestCase):
         env = sign_constitution("p", RULES, key, spec([{"json_path": "memo"}]))
         env["signed"]["tool_specs"]["pay"]["payload"] = [{"json_path": "TO.name", "shape": None, "max_length": None}]
         env["signature"] = sign(key, canonical_bytes(env["signed"]))
+        public = key.public_key()
         with self.assertRaisesRegex(ConstitutionError, "overlaps the field path"):
-            verify_signed(env, key.public_key())
+            verify_signed(env, public)
 
     def test_a_signed_overlap_does_not_load(self):
         from two_key.canonical import canonical_bytes
@@ -62,8 +65,9 @@ class Overlap(unittest.TestCase):
         env = sign_constitution("p", RULES, key, spec([{"json_path": "memo"}]))
         env["signed"]["tool_specs"]["pay"]["payload"] = [{"json_path": "to", "shape": None, "max_length": None}]
         env["signature"] = sign(key, canonical_bytes(env["signed"]))
+        public = key.public_key()
         with self.assertRaises(ConstitutionError):
-            verify_signed(env, key.public_key())
+            verify_signed(env, public)
 
 
 class DroppedKeys(unittest.TestCase):

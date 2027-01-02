@@ -84,8 +84,9 @@ class Boundary(unittest.TestCase):
         self.assertEqual(WRAP_DEPTH, 2)
         self.assertEqual(MAX_INPUT_DEPTH, MAX_DEPTH - WRAP_DEPTH)
         canonical_bytes(deep(MAX_DEPTH))
+        value = deep(MAX_DEPTH + 1)
         with self.assertRaisesRegex(EncodingError, "^value is nested too deeply$"):
-            canonical_bytes(deep(MAX_DEPTH + 1))
+            canonical_bytes(value)
 
     def test_args_under_and_at_the_limit_get_a_token_and_redeem(self):
         for depth in (MAX_INPUT_DEPTH - 1, MAX_INPUT_DEPTH):

@@ -207,6 +207,10 @@ SPDX-License-Identifier: Apache-2.0
 - [Security updates for build and test tools — 2026-12-09](#security-updates-for-build-and-test-tools--2026-12-09)
 - [More security updates for build and test tools — 2026-12-23](#more-security-updates-for-build-and-test-tools--2026-12-23)
 - [Python 3.15 supported (#27) — 2027-01-01](#python-315-supported-27--2027-01-01)
+- [SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01](#sonarcloud-findings-part-1-tests-and-lower-risk-modules--2027-01-01)
+- [SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01](#sonarcloud-findings-part-2-authorization-tokens-gateway-ledger-judges--2027-01-01)
+- [Grouped constructor options for TwoKey and model judges — 2027-01-01](#grouped-constructor-options-for-twokey-and-model-judges--2027-01-01)
+- [Release v0.9.2: Python 3.15 and a code-quality pass — 2027-01-01](#release-v092-python-315-and-a-code-quality-pass--2027-01-01)
 <!-- /toc -->
 
 ## 0.1.0 — 2026-10-02
@@ -5955,3 +5959,106 @@ not change: the 3.15 fix it needed (the compiled-file check) has been in since 2
   8.23.4 (high, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525).
 - Checked on Linux before the push: the full suite on 3.15 with both extras and with `yaml` only (1608 tests
   OK each), the demo on 3.15, and the suite on 3.14 with the new lock.
+
+## SonarCloud findings, part 1: tests and lower-risk modules — 2027-01-01
+
+No change in behaviour. SonarCloud listed 206 open maintainability findings on `main`, 155 of them rated
+Medium or higher, all from October. Stephan's rule that Medium and High findings block a release covers them,
+so they are cleared before 0.9.2. This first part fixes every one in the tests and the ones in modules outside
+authorization, tokens, the gateway, the ledger, and judge identity. The rest wait for Stephan's review.
+
+- Tests (84): each exception test now has only one call that can raise (python:S5778). Keys, ledgers,
+  constitutions, and other arguments are built before the `with self.assertRaises` block, so a failure while
+  building them no longer passes as the expected error. `test_missing_witness_refuses_checkpoint` now checks
+  `append` and `checkpoint` separately: `append` already refused, so `checkpoint` was never reached. An unused
+  helper is gone, two shared helpers are private (`_bundles`, `_scans`), three patches use `return_value`, and
+  one `assertEqual` has its arguments the usual way round.
+- `siem.py`: the `sha256:` prefix is one constant, and the check that a size, digest, or omitted flag has the
+  right shape is one helper instead of three identical branches.
+- `siem_export.check_event` is split into an envelope check and a field check, with the same problems reported
+  in the same order.
+- `siem_sinks.WebhookSink`: the URL and auth-header checks are helpers, and the NDJSON content type is one
+  constant.
+- `backup.py`: the ledger file names (`ledger.key`, `fingerprint.key`, `entries.jsonl`, `head.json`,
+  `keywrap.json`, `head.anchor`) are constants, like the key file names already were.
+- `cli.py`: `two-key authorize` reads the agent session, the arguments and facts, and the action claim in three
+  helpers; the demo names its recipient once.
+- `judges/config.py`: `build_credential` and `build_judge` check the config in helpers first.
+- `judges/openai_compat.py`: the reasoning-effort default is a plain `if`, not a nested conditional.
+- `mcp_proxy/sdk.py`: `on_list_tools` stays `async` because the MCP SDK awaits its handlers (a false positive,
+  marked `NOSONAR` with that reason).
+- Checked before the push: the full suite with and without the `mcp` extra (1659 tests OK each), bandit (no
+  Medium or High), and pyflakes (nothing new).
+
+## SonarCloud findings, part 2: authorization, tokens, gateway, ledger, judges — 2027-01-01
+
+No change in behaviour. The rest of the Medium and higher SonarCloud findings, in the code that needs
+Stephan's security review: every function over SonarCloud's cognitive complexity limit of 15 is split into
+named steps that run the same checks in the same order and give the same reasons, and repeated literals are
+constants.
+
+- `core.TwoKey._authorize` (complexity 132) runs as steps: copy the claim, the arguments, the proposal, and the
+  facts; pick the spec; derive; Path A; Path B (judge inputs, history, quorum); then ledger the round and mint.
+  One `_Call` object carries the call's state between the steps. `TwoKey.__init__` checks the judges and
+  quorum, warns, and opens the issuer in helpers.
+- `gateway.ToolGateway._redeem` (56) runs as steps: encode the arguments, check what the token binds, copy the
+  facts, the bound scan, derive again, the ledger checks, then redeem under the jti's hold.
+  `_record_deny` claims, writes, and marks the deny in helpers.
+- `policy_vm`: the interpreter runs each instruction through small handlers (load, compare, logic, membership,
+  control), with the same opcodes, faults, and results. The rule validator and compiler handle one rule type
+  per helper. The bytecode is unchanged.
+- `quorum`: `convene` checks what refuses before any judge is called, then tallies; `QuorumPolicy` checks its
+  numbers, choices, and flags in helpers; `_collect` starts and gathers the judges in helpers.
+- `ledger`, `canonical`, `constitution.verify_signed`, `derive`, `fields`, `identity`, `strict`, `backup`,
+  `mcp_proxy/core._hide`, and `judges/llm.LLMJudge.score_bound` are split the same way.
+- Small ones: repeated literals in `core`, `canonical`, `ledger`, and `identity` are constants; two comments
+  that read as code are plain words; `sorted(x)[0]` is `min(x)`; an empty `elif` is gone.
+- Marked `NOSONAR`, with the reason on the line: `identity.compare`'s deprecated
+  `allow_same_model_distinct_tenant` (kept so older callers still work) and `quorum._bind`'s return type
+  (`dataclasses.replace` returns a `Ballot`).
+- `quorum._tally` returns the same three values (passed, reason, counted) on every path; SonarCloud flagged the
+  mixed two- and three-value returns on PR #46 (python:S8495). The results are the same.
+- `tests/live/sabotage.py`: two patches follow the code they weaken (the history digest line moved, and the
+  missing-ballot patch counts abstentions from the ballots it now has in scope).
+- Checked: the full suite with and without the `mcp` extra (1659 tests OK each), every sabotage patch still
+  applies and compiles, bandit (no Medium or High), pyflakes (nothing new), and a differential run of the old
+  and new code on 13,500 random inputs to the canonical encoder, the policy VM, and the rule compiler
+  (identical results).
+
+## Grouped constructor options for TwoKey and model judges — 2027-01-01
+
+Breaks the Python API (Two-Key is beta); no change in behaviour, and `judges.yaml`, `proxy.yaml`, constitutions,
+keys, and ledgers are unchanged. SonarCloud's last two Medium findings (python:S107) were `TwoKey.__init__` and
+`LLMJudge.__init__`, each with 16 parameters against a limit of 13. Each now takes one group of related settings:
+
+- `TwoKey(..., deployment=DeploymentOptions(...))` holds the four settings a deployment reads from its
+  settings file: `check_paths`, `on_writable_paths`, `unanswered_hold`, and `known_agent_ids`, with the same
+  names and defaults. `from two_key import DeploymentOptions`. The MCP proxy builds it from `proxy.yaml`.
+- A model judge (`OpenAICompatibleJudge`, `AnthropicJudge`, `GeminiJudge`, `OllamaJudge`) takes
+  `ballot=BallotOptions(...)` for `echo_binding`, `ballot_key`, `ballot_key_env`, and `receives_proposal`, with
+  the names `judges.yaml` uses; `build_judge` fills it from those keys. `from two_key.judges import
+  BallotOptions`. `BallotOptions` does not print `ballot_key`.
+- The old keyword arguments are refused with a `TypeError` that names them; a `deployment` or `ballot` that is
+  not the options class is refused by name. Callers that changed: the MCP proxy's start-up, three test files,
+  and the HOWTO and CONNECTING examples. UPGRADING has the row for Python callers.
+- New tests (`tests/test_option_groups.py`): the judges.yaml keys still reach the judge, the defaults hold, and
+  old keywords and wrong types are refused.
+- Ships in 0.9.2: Two-Key stays on 0.9.x until 1.0.0 (Stephan, 2027-01-01), so this API break is not a 0.10.0.
+
+## Release v0.9.2: Python 3.15 and a code-quality pass — 2027-01-01
+
+Package version 0.9.2 (`pyproject.toml`, `two_key.__version__`, `uv.lock`, `server.json`). To be tagged `v0.9.2`
+on `main` after the merge. Two-Key stays on 0.9.x until 1.0.0, the first production release. The sections from
+"Security updates for build and test tools" on are the detail.
+
+- **Python 3.15** (#27): CI tests 3.10 to 3.15 on Linux, macOS and Windows.
+- **SonarCloud's code-quality findings**: all 155 rated Medium or higher are cleared, with no change in behaviour.
+  Checked with the full suite, the unchanged pre-cleanup tests, a seeded end-to-end comparison of old and new code,
+  and every live-harness sabotage patch.
+- **One Python API change**: `TwoKey` takes `deployment=DeploymentOptions(...)` and a model judge
+  `ballot=BallotOptions(...)` for their less common settings. `judges.yaml` and `proxy.yaml` are unchanged
+  (UPGRADING).
+- **Build and test tools**: the Dependabot security updates of 2026-12-09 and 2026-12-23. Nothing users install
+  changed.
+- The TypeScript helper (`@insomniac-vibelabs/two-key-toolcheck`) is unchanged and stays at its own 0.9.1.
+  1,664 tests.

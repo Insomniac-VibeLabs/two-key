@@ -155,7 +155,7 @@ def build_server(core: ProxyCore) -> Server:
     """The agent-facing server: ``tools/list`` from the pinned selection, ``tools/call`` through ``core``."""
     listed = types.ListToolsResult(tools=[types.Tool.model_validate(t) for t in core.list_tools()])
 
-    async def on_list_tools(ctx, params) -> types.ListToolsResult:
+    async def on_list_tools(ctx, params) -> types.ListToolsResult:  # NOSONAR - the MCP SDK awaits its handlers
         return listed
 
     async def on_call_tool(ctx, params) -> types.CallToolResult:

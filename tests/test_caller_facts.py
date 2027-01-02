@@ -86,8 +86,10 @@ class Signing(unittest.TestCase):
             signed(envelope_format="v2")
         key, env = signed()
         for fmt in (FORMAT_V2, FORMAT_V1):     # a relabeled envelope is refused, never read as an argument field
+            env2 = dict(env, format=fmt)
+            public = key.public_key()
             with self.subTest(fmt=fmt), self.assertRaises(ConstitutionError):
-                verify_signed(dict(env, format=fmt), key.public_key())
+                verify_signed(env2, public)
 
     def test_mixed_mappings_are_refused(self):
         bad_specs = [

@@ -144,8 +144,9 @@ class LargeIntegersAtALowerLimit(unittest.TestCase):
                 return 0
         for fn in (canonical_bytes, to_plain):
             with self.subTest(fn=fn.__name__):
+                value = {"a": Small(BIG)}
                 with self.assertRaisesRegex(EncodingError, "integer too large"):
-                    fn({"a": Small(BIG)})
+                    fn(value)
 
 
 class AuthKeys(unittest.TestCase):
@@ -178,9 +179,13 @@ class TooFewJudges(unittest.TestCase):
                                (QuorumPolicy(required_yes=1, min_distinct_providers=2),
                                 "insufficient_distinct_providers:1<2")):
             with self.subTest(policy=policy), tempfile.TemporaryDirectory() as tmp:
+                ledger = Ledger(Path(tmp, "ledger"), key)
+                public = key.public_key()
+                constitution = verify_signed(env, key.public_key())
+                judges = [FixedJudge("a", "yes")]
                 with self.assertRaisesRegex(TwoKeyConfigError, f"^{reason}: the quorum policy"):
-                    TwoKey(Ledger(Path(tmp, "ledger"), key), key.public_key(), verify_signed(env, key.public_key()),
-                           [FixedJudge("a", "yes")], private_key=key, quorum=policy, allow_test_doubles=True,
+                    TwoKey(ledger, public, constitution,
+                           judges, private_key=key, quorum=policy, allow_test_doubles=True,
                            monitored_agent=TEST_AGENT)
 
     def test_convene_calls_no_judge(self):
@@ -236,10 +241,15 @@ class KeyFiles(unittest.TestCase):
         cap = self.tk.ledger.capability_key_path()
         chmod(cap, 0o644)
         env = sign_constitution(PROSE, RULES, self.key, SPECS)
+        ledger = Ledger(self.path, self.key)
+        public = self.key.public_key()
+        constitution = verify_signed(env, self.key.public_key())
+        judges = [FixedJudge("a", "yes"), FixedJudge("b", "yes", provider="p1")]
+        quorum = QuorumPolicy(required_yes=2)
         with self.assertRaisesRegex(TwoKeyConfigError, "capability key: key_file_insecure"):
-            TwoKey(Ledger(self.path, self.key), self.key.public_key(), verify_signed(env, self.key.public_key()),
-                   [FixedJudge("a", "yes"), FixedJudge("b", "yes", provider="p1")], private_key=self.key,
-                   quorum=QuorumPolicy(required_yes=2), allow_test_doubles=True, monitored_agent=TEST_AGENT)
+            TwoKey(ledger, public, constitution,
+                   judges, private_key=self.key,
+                   quorum=quorum, allow_test_doubles=True, monitored_agent=TEST_AGENT)
 
 
 class GatewayAndLedger(unittest.TestCase):
@@ -258,8 +268,11 @@ class GatewayAndLedger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             key = generate_private_key()
             save_private_key(Path(tmp, "principal.pem"), key)
+            path = Path(tmp, "ledger")
+            other_key = generate_private_key()
+            public = key.public_key()
             with self.assertRaisesRegex(LedgerError, "^principal key mismatch"):
-                Ledger(Path(tmp, "ledger"), generate_private_key(), key.public_key())
+                Ledger(path, other_key, public)
             self.assertFalse(Path(tmp, "ledger").exists())
 
 

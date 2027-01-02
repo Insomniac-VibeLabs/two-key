@@ -67,8 +67,9 @@ class NewLedger(unittest.TestCase):
     def test_pin_entries_are_written_only_by_the_ledger(self):
         led = Ledger(self.path, self.key)
         for kind in ("witness_pinned", "witness_rotated"):
+            entry = {"witness_public_key": public_raw(generate_private_key().public_key())}
             with self.assertRaisesRegex(LedgerError, "rotate_witness"):
-                led.append(kind, {"witness_public_key": public_raw(generate_private_key().public_key())})
+                led.append(kind, entry)
             with self.assertRaisesRegex(LedgerError, "rotate_witness"):
                 led.append_bounded(kind, {})
         self.assertEqual(led.size(), 1)
@@ -142,9 +143,10 @@ class ConfiguredPin(unittest.TestCase):
         self.assertEqual(report["configured"], report["in_ledger"]["fingerprint"])
 
     def test_other_configured_key_is_refused(self):
+        other_public = generate_private_key().public_key()
         with self.assertRaisesRegex(LedgerError, "witness_key_changed: the head is signed by a witness key other "
                                                  "than the configured witness public key"):
-            Ledger(self.path, self.key, witness_public_key=generate_private_key().public_key())
+            Ledger(self.path, self.key, witness_public_key=other_public)
 
     def test_rewritten_ledger_passes_the_in_ledger_pin_but_not_the_configured_one(self):
         # Wiping the ledger directory alone is refused: the head anchor sits outside it (#62).
@@ -184,7 +186,7 @@ class ConfiguredPin(unittest.TestCase):
 
 def _old_ledger(path: Path, key, notes: int = 2) -> Ledger:
     """A ledger as 0.2.2 wrote it: no witness_pinned entry."""
-    with patch.object(Ledger, "_pin_witness", lambda self: None):
+    with patch.object(Ledger, "_pin_witness", return_value=None):
         led = Ledger(path, key)
         for n in range(notes):
             led.append("note", {"n": n})
@@ -221,8 +223,9 @@ class TrustOnFirstUse(unittest.TestCase):
 
     def test_old_ledger_with_a_configured_pin(self):
         old = _old_ledger(self.path, self.key)
+        other_public = generate_private_key().public_key()
         with self.assertRaisesRegex(LedgerError, "witness_key_changed"):
-            Ledger(self.path, self.key, witness_public_key=generate_private_key().public_key())
+            Ledger(self.path, self.key, witness_public_key=other_public)
         led = Ledger(self.path, self.key, witness_public_key=old._witness.public_key())
         self.assertEqual(led.entries[-1].body["source"], "first_use")
 
@@ -230,7 +233,7 @@ class TrustOnFirstUse(unittest.TestCase):
         # The stated limit of trust on first use: 0.2.2 signs with whatever witness.pem holds.
         old = _old_ledger(self.path, self.key)
         swapped = swap_witness(old)
-        with patch.object(Ledger, "_pin_witness", lambda self: None):
+        with patch.object(Ledger, "_pin_witness", return_value=None):
             led = Ledger(self.path, self.key)
             led.append("note", {"n": 2})
             led.checkpoint()
@@ -299,8 +302,9 @@ class Rotation(unittest.TestCase):
             self.led.rotate_witness(public)
         with self.assertRaisesRegex(LedgerError, "at most 200"):
             self.led.rotate_witness(reason="x" * 201)
+        other_key = generate_private_key()
         with self.assertRaisesRegex(LedgerError, "principal key mismatch"):
-            Ledger(self.path, generate_private_key(), self.key.public_key())
+            Ledger(self.path, other_key, public)
         other = Ledger(self.path, self.key)
         other.private_key = generate_private_key()          # changed after the open
         with self.assertRaisesRegex(LedgerError, "principal private key does not match"):
@@ -318,8 +322,9 @@ class Rotation(unittest.TestCase):
         led.append("note", {"n": 2})
         led.checkpoint()
         self.assertEqual(led.verify()["configured"], fp(new))
+        old_public = self.old.public_key()
         with self.assertRaisesRegex(LedgerError, "witness_key_changed"):
-            Ledger(self.path, self.key, witness_public_key=self.old.public_key())
+            Ledger(self.path, self.key, witness_public_key=old_public)
         Ledger(self.path, self.key, witness_public_key=new.public_key()).verify()
 
     def test_forged_rotation_without_the_old_witness_key_is_refused(self):
@@ -402,21 +407,25 @@ class OpenWrites(unittest.TestCase):
     def test_first_open_with_the_wrong_principal_private_key_writes_nothing(self):
         _old_ledger(self.path, self.key)
         before = (self.path / "entries.jsonl").read_bytes(), (self.path / "head.json").read_bytes()
+        other_key = generate_private_key()
+        public = self.key.public_key()
         with self.assertRaisesRegex(LedgerError, "principal key mismatch"):
-            Ledger(self.path, generate_private_key(), self.key.public_key())
-        self.assertEqual(((self.path / "entries.jsonl").read_bytes(), (self.path / "head.json").read_bytes()), before)
+            Ledger(self.path, other_key, public)
+        self.assertEqual(before, ((self.path / "entries.jsonl").read_bytes(), (self.path / "head.json").read_bytes()))
         self.assertEqual(Ledger(self.path, self.key).entries[-1].kind, "witness_pinned")
 
     def test_new_ledger_with_the_wrong_principal_private_key(self):
+        other_key = generate_private_key()
+        public = self.key.public_key()
         with self.assertRaisesRegex(LedgerError, "principal key mismatch"):
-            Ledger(self.path, generate_private_key(), self.key.public_key())
+            Ledger(self.path, other_key, public)
         self.assertFalse((self.path / "entries.jsonl").exists())
 
     def test_witness_read_before_another_process_rotated_it(self):
         led = Ledger(self.path, self.key)
         stale = led._witness
         Ledger(self.path, self.key).rotate_witness()
-        with patch.object(Ledger, "_open_witness", lambda self: stale):
+        with patch.object(Ledger, "_open_witness", return_value=stale):
             Ledger(self.path, self.key).verify()       # reloaded under the lock, not refused
 
     def test_witness_pub_pem_is_kept_in_step(self):

@@ -45,8 +45,9 @@ class Signing(unittest.TestCase):
         self.assertEqual(verify_signed(envelope, self.key.public_key()).serial, 3)
         changed = json.loads(json.dumps(envelope))
         changed["signed"]["serial"] = 4
+        public = self.key.public_key()
         with self.assertRaisesRegex(ValueError, "signature failed"):
-            verify_signed(changed, self.key.public_key())
+            verify_signed(changed, public)
 
     def test_a_serial_is_a_positive_integer(self):
         for bad in (0, -1, True, 1.0, "2"):
@@ -64,8 +65,9 @@ class Signing(unittest.TestCase):
         signed = {"prose": PROSE, "hard_rules": RULES, "tool_specs": SPECS, "serial": 2}
         for fmt in (FORMAT_V1, FORMAT_V2):
             envelope = {"format": fmt, "signed": signed, "signature": sign(self.key, canonical_bytes(signed))}
+            public = self.key.public_key()
             with self.subTest(fmt=fmt), self.assertRaisesRegex(ConstitutionError, "serial|unknown signed key"):
-                verify_signed(envelope, self.key.public_key())
+                verify_signed(envelope, public)
 
     def test_the_rules_file_carries_the_serial(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,9 +160,12 @@ class Order(unittest.TestCase):
         size = Ledger(self.dir / "ledger", self.key).size()
         for constitution, code in ((self.constitution(2), "constitution_serial_reused"),
                                    (self.constitution(1), "constitution_rollback")):
+            public = self.key.public_key()
+            judges = [FixedJudge("a", "yes")]
+            quorum = QuorumPolicy(required_yes=1)
             with self.subTest(code=code), self.assertRaisesRegex(TwoKeyConfigError, f"^{code}:"):
-                TwoKey(second, self.key.public_key(), constitution, [FixedJudge("a", "yes")],
-                       private_key=self.key, quorum=QuorumPolicy(required_yes=1), allow_test_doubles=True,
+                TwoKey(second, public, constitution, judges,
+                       private_key=self.key, quorum=quorum, allow_test_doubles=True,
                        monitored_agent=TEST_AGENT)
         self.assertEqual(Ledger(self.dir / "ledger", self.key).size(), size, "a refused start wrote to the ledger")
 

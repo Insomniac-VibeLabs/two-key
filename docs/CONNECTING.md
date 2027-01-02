@@ -521,7 +521,8 @@ tune these checks, `on_agent_access` and `on_writable_paths`, are in
   group write bit counts for any group but 0, because Two-Key cannot list
   a group's members reliably; a sticky bit on a folder above is fine.
   `on_writable_paths: refuse` in `proxy.yaml` (or
-  `TwoKey(on_writable_paths="refuse")`) makes Two-Key refuse to start
+  `TwoKey(..., deployment=DeploymentOptions(on_writable_paths="refuse"))`)
+  makes Two-Key refuse to start
   instead, and `high_assurance` always refuses. Nothing turns the check
   off.
 

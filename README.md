@@ -70,9 +70,10 @@ What you get:
 - **Small on purpose.** Python 3.10 to 3.15, one required dependency
   (`cryptography`), Apache-2.0.
 
-**Status:** beta. 0.9.1 is the current release: ledger rollover into
-encrypted archives, a TypeScript tool-check helper, and fixes from the 0.9.0
-review. 0.9.0, the last beta before 1.0, made every signature is hybrid Ed25519 + ML-DSA-65 (quantum-resistant), a 0.8.0
+**Status:** beta. 0.9.2 is the current release: Python 3.15 support, and
+SonarCloud's code-quality findings cleared with no change in behaviour.
+0.9.1 added ledger rollover into encrypted archives, a TypeScript tool-check
+helper, and fixes from the 0.9.0 review. 0.9.0, the last beta before 1.0, made every signature is hybrid Ed25519 + ML-DSA-65 (quantum-resistant), a 0.8.0
 deployment's keys are upgraded once at the first start, a tool behind the
 proxy can check its own calls (the tool check), a tool error spends its
 token, and `two-key setup --window` sets up in a window. 0.8.0 added a
@@ -108,13 +109,13 @@ on it.
 
 ## Quick start
 
-Install 0.9.1 from PyPI ([docs/PYPI.md](docs/PYPI.md)):
+Install 0.9.2 from PyPI ([docs/PYPI.md](docs/PYPI.md)):
 
 ```bash
-pip install "two-key[yaml]==0.9.1"
+pip install "two-key[yaml]==0.9.2"
 ```
 
-Tag `v0.9.1` on `main` is the same code.
+Tag `v0.9.2` on `main` is the same code.
 
 Or run the offline demo from a clone. It uses test-double judges, so it
 needs no API keys:
@@ -139,7 +140,7 @@ around Two-Key: [docs/CONNECTING.md](docs/CONNECTING.md).
 New in 0.5.0 ([#2](https://github.com/Insomniac-VibeLabs/two-key/issues/2)):
 
 ```bash
-pip install "two-key[mcp]==0.9.1"
+pip install "two-key[mcp]==0.9.2"
 ```
 
 An MCP client (a desktop assistant, an IDE, an agent framework) normally
@@ -652,8 +653,8 @@ and judge connection reuse shipped in 0.6.0. The ledger export for a SIEM
 shipped in 0.7.0, and the setup and change commands and the signed serial
 in 0.7.3, and the judge history summary in 0.8.0. The last beta, 0.9.0,
 brought hybrid signatures, the tool check and the signed agent roster, and
-0.9.1 ledger rollover and the TypeScript helper. A public review and the
-first stable release, 1.0, come next.
+0.9.1 ledger rollover and the TypeScript helper, and 0.9.2 Python 3.15 and a
+code-quality pass. A public review and the first stable release, 1.0, come next.
 It states intent, not a promise: the order may change, and version numbers
 are targets, not dates. The detail, and what comes after 1.0, is in
 [ROADMAP.md](ROADMAP.md).
@@ -681,20 +682,25 @@ flowchart TD
 | 0.8.0 | Judge history summary (#1), per-judge ballot records, one proxy per agent, a ledger audit window and a constitution editor | Released, tag `v0.8.0` |
 | 0.9.0 | The last beta: hybrid Ed25519 plus ML-DSA-65 signatures, the optional tool check (#28), a signed agent roster, folder-path rules for key one, a setup window, and a quickstart | Released, tag `v0.9.0` |
 | 0.9.1 | Ledger rollover into encrypted archives, a TypeScript tool-check helper as its own npm package, and fixes from the 0.9.0 review | Released, tag `v0.9.1` |
+| 0.9.2 | Python 3.15, and SonarCloud's code-quality findings cleared with no change in behaviour; `TwoKey` and the model judges take their less common options as one group | Ready, tag `v0.9.2` after the merge |
 | 1.0.0 | The first stable release, after a live run with the agent on another machine over SSH and a public community review of 0.9.0, with what 1.0 keeps stable written in UPGRADING.md. Described as community-reviewed, not audited. The first PyPI upload is 0.7.0 | Planned |
 | After 1.0 | PKI and certificate recovery, a FIPS 140-3 approved mode once a validated module offers ML-DSA-65, the rest of the local GUI (the ledger view, the constitution editor and the setup window come before 1.0), an optional reputation halt, more spec field types | Not scheduled |
 
 ## Install and versions
 
 Two-Key runs on Linux, macOS, and, from 0.6.0, Windows, with CI on all
-three (HOWTO "Platforms"). Version 0.9.1 is on PyPI. It is this beta, not
+three (HOWTO "Platforms"). Version 0.9.2 is on PyPI. It is this beta, not
 the 1.0 community review. Tags are not moved.
 
 ```bash
-pip install "two-key[yaml]==0.9.1"
+pip install "two-key[yaml]==0.9.2"
 ```
 
-`v0.9.1` seals the ledger into encrypted archives as it grows (ledger
+`v0.9.2` supports Python 3.15 and clears SonarCloud's code-quality findings
+with no change in behaviour; Python code that builds `TwoKey` or a model judge
+passes its less common settings as one group (`DeploymentOptions`,
+`BallotOptions`), and `judges.yaml` and `proxy.yaml` are unchanged
+([UPGRADING](docs/UPGRADING.md)). `v0.9.1` seals the ledger into encrypted archives as it grows (ledger
 rollover) and adds the TypeScript tool-check helper; a ledger it has written
 does not open on 0.9.0. `@v0.9.0` signs everything with hybrid Ed25519 + ML-DSA-65 keys and upgrades a
 0.8.0 deployment's keys once, adds the tool check, spends a token on a tool

@@ -90,6 +90,16 @@ class QuorumConfigError(ValueError):
     pass
 
 
+# The boolean settings of a QuorumPolicy, checked in this order.
+_POLICY_FLAGS = ("require_path_a_first", "require_local_yes", "tool_args_on_derive_deny", "tool_args_on_scan_flag",
+                 "require_other_maker", "allow_same_model_distinct_tenant", "allow_same_provider_judge")
+
+
+def _is_count(value: Any, least: int) -> bool:
+    """An integer (not a bool) of at least ``least``."""
+    return not isinstance(value, bool) and isinstance(value, int) and value >= least
+
+
 @dataclass(frozen=True)
 class QuorumPolicy:
     required_yes: int | None = None  # k in k-of-n; None = min(2, number of judges), resolved at start-up
@@ -130,11 +140,21 @@ class QuorumPolicy:
             object.__setattr__(self, "judge_history", JudgeHistoryPolicy.from_value(self.judge_history))
         except (HistoryConfigError, TypeError) as e:
             raise QuorumConfigError(str(e)) from None
-        if self.required_yes is not None and (isinstance(self.required_yes, bool)
-                                              or not isinstance(self.required_yes, int) or self.required_yes < 1):
+        self._check_numbers()
+        for name, allowed in (("heterogeneity_scope", ("selection", "responding")),
+                              ("judge_inputs", ("record_only", "record_and_proposal")),
+                              ("ballot_binding", ("stamp", "echo"))):
+            if getattr(self, name) not in allowed:
+                raise QuorumConfigError(f"{name} must be {allowed[0]!r} or {allowed[1]!r}")
+        for name in _POLICY_FLAGS:
+            if not isinstance(getattr(self, name), bool):
+                raise QuorumConfigError(f"{name} must be a boolean")
+
+    def _check_numbers(self) -> None:
+        if self.required_yes is not None and not _is_count(self.required_yes, 1):
             raise QuorumConfigError("required_yes must be an integer >= 1")
         mr = self.effective_min_responding
-        if mr is not None and (isinstance(mr, bool) or not isinstance(mr, int) or mr < 1):
+        if mr is not None and not _is_count(mr, 1):
             raise QuorumConfigError("min_responding must be an integer >= 1")
         if not isinstance(self.min_distinct_providers, int) or self.min_distinct_providers < 1:
             raise QuorumConfigError("min_distinct_providers must be an integer >= 1")
@@ -143,30 +163,9 @@ class QuorumPolicy:
             raise QuorumConfigError("timeout_seconds must be a positive number or None")
         if not isinstance(self.parallel, bool):
             raise QuorumConfigError("parallel must be a boolean")
-        for name in ("min_makers", "min_local_judges"):
-            v = getattr(self, name)
-            if isinstance(v, bool) or not isinstance(v, int) or v < (1 if name == "min_makers" else 0):
-                raise QuorumConfigError(f"{name} must be an integer >= {1 if name == 'min_makers' else 0}")
-        if self.heterogeneity_scope not in ("selection", "responding"):
-            raise QuorumConfigError("heterogeneity_scope must be 'selection' or 'responding'")
-        if self.judge_inputs not in ("record_only", "record_and_proposal"):
-            raise QuorumConfigError("judge_inputs must be 'record_only' or 'record_and_proposal'")
-        if self.ballot_binding not in ("stamp", "echo"):
-            raise QuorumConfigError("ballot_binding must be 'stamp' or 'echo'")
-        if not isinstance(self.require_path_a_first, bool):
-            raise QuorumConfigError("require_path_a_first must be a boolean")
-        if not isinstance(self.require_local_yes, bool):
-            raise QuorumConfigError("require_local_yes must be a boolean")
-        if not isinstance(self.tool_args_on_derive_deny, bool):
-            raise QuorumConfigError("tool_args_on_derive_deny must be a boolean")
-        if not isinstance(self.tool_args_on_scan_flag, bool):
-            raise QuorumConfigError("tool_args_on_scan_flag must be a boolean")
-        if not isinstance(self.require_other_maker, bool):
-            raise QuorumConfigError("require_other_maker must be a boolean")
-        if not isinstance(self.allow_same_model_distinct_tenant, bool):
-            raise QuorumConfigError("allow_same_model_distinct_tenant must be a boolean")
-        if not isinstance(self.allow_same_provider_judge, bool):
-            raise QuorumConfigError("allow_same_provider_judge must be a boolean")
+        for name, least in (("min_makers", 1), ("min_local_judges", 0)):
+            if not _is_count(getattr(self, name), least):
+                raise QuorumConfigError(f"{name} must be an integer >= {least}")
 
     @classmethod
     def high_assurance(cls, required_yes: int = 2, min_responding: int | None = None, **kw) -> "QuorumPolicy":
@@ -409,7 +408,7 @@ def check_judge_set(judges: Sequence, policy: QuorumPolicy) -> None:
 BINDING_FIELDS = ("action_hash", "constitution_hash", "nl_hash", "bytecode_hash")
 
 
-def _bind(b: Ballot, binding: Mapping[str, str] | None, policy: QuorumPolicy) -> Ballot:
+def _bind(b: Ballot, binding: Mapping[str, str] | None, policy: QuorumPolicy) -> Ballot:  # NOSONAR - replace() returns a Ballot
     """Check a judge-reported binding and stamp the expected one. A mismatch makes the ballot an abstention."""
     if binding is None:
         return b
@@ -504,14 +503,26 @@ def _collect(judges: Sequence[Judge], constitution_text: str, action: Action, pr
         done[i].set()
 
     deadline = None if policy.timeout_seconds is None else time.monotonic() + policy.timeout_seconds
-    if policy.parallel:
+    _start_judges(judges, run, parallel=policy.parallel)
+    return _gather(judges, results, done, deadline, policy.timeout_seconds)
+
+
+def _start_judges(judges: Sequence[Judge], run, *, parallel: bool) -> None:
+    """One daemon thread per judge, or one that asks them in turn (still under the overall deadline)."""
+    if parallel:
         for i, j in enumerate(judges):
             threading.Thread(target=run, args=(i, j), name=f"twokey-judge-{i}", daemon=True).start()
-    else:  # sequential, but still under the overall deadline
-        def run_all() -> None:
-            for i, j in enumerate(judges):
-                run(i, j)
-        threading.Thread(target=run_all, name="twokey-judge-seq", daemon=True).start()
+        return
+
+    def run_all() -> None:
+        for i, j in enumerate(judges):
+            run(i, j)
+    threading.Thread(target=run_all, name="twokey-judge-seq", daemon=True).start()
+
+
+def _gather(judges: Sequence[Judge], results: list, done: list, deadline: float | None,
+            timeout_seconds: Any) -> list[Ballot]:
+    """Each judge's ballot, or an abstention for a judge with none by the deadline."""
     ballots = []
     for i, j in enumerate(judges):
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
@@ -519,7 +530,7 @@ def _collect(judges: Sequence[Judge], constitution_text: str, action: Action, pr
             ballots.append(results[i])
         else:
             ballots.append(Ballot(getattr(j, "judge_id", "?"), getattr(j, "provider", "?"), "abstain",
-                                  None, "", error=f"timeout: no ballot within {policy.timeout_seconds}s"))
+                                  None, "", error=f"timeout: no ballot within {timeout_seconds}s"))
     return ballots
 
 
@@ -548,25 +559,11 @@ def convene(
         raw = dict(action.raw)
         raw["tool_args"] = dict(tool_args)
         judge_action = replace(action, raw=raw)
-    ballots: list[Ballot] = []
-    # Ballots are matched to judges by id (local yes, responding heterogeneity). Two judges with
-    # one id would let one judge's ballot stand in for the other's, so the judges are not called.
-    ids = [getattr(j, "judge_id", None) for j in judges]
-    duplicate = len(set(ids)) != len(ids) or any(not isinstance(i, str) or not i for i in ids)
-    selection = heterogeneity_shortfall(judges, policy) if judges and not duplicate else None
-    # A floor no round can meet: deny before any judge (or its vendor) sees the call.
-    unmeetable = unmeetable_floor(judges, policy) if judges and not duplicate else None
     secrets = frozenset(configured_secrets or ())
-    # The named agent credential. A match denies before any judge is called, so the key is not
-    # handed to a judge function. A placeholder ``agent_session`` does not count as this.
-    reused = False
-    if secrets and judges and not duplicate and selection is None and unmeetable is None:
-        from .judges.llm import presents_configured_secret
-        reused = any(presents_configured_secret(j, secrets) for j in judges)
-    if judges and not duplicate and selection is None and unmeetable is None and not reused:
-        ballots = [_bind(b, binding, policy)
-                   for b in _collect(judges, constitution_text, judge_action, proposal, policy, binding,
-                                     agent_session, secrets)]
+    refused = _refused_before_judges(judges, policy, secrets)
+    ballots: list[Ballot] = [] if refused else [
+        _bind(b, binding, policy)
+        for b in _collect(judges, constitution_text, judge_action, proposal, policy, binding, agent_session, secrets)]
     responding = [b for b in ballots if b.responded]
     abstain = len(ballots) - len(responding)
 
@@ -577,42 +574,71 @@ def convene(
                             counted, len(responding), k_floor,
                             None if binding is None else {k: binding.get(k) for k in BINDING_FIELDS})
 
+    if refused:
+        return result(False, refused, counted=False)
+    return result(*_tally(judges, ballots, responding, policy, k_floor, agent_session, agent_makers))
+
+
+def _refused_before_judges(judges: Sequence[Judge], policy: QuorumPolicy, secrets: frozenset[str]) -> str | None:
+    """Why no judge is called, or None. Each reason denies without counting."""
     if not judges:
-        return result(False, "no_judges", counted=False)
-    if duplicate:
-        return result(False, "duplicate_judge_id", counted=False)
+        return "no_judges"
+    # Ballots are matched to judges by id (local yes, responding heterogeneity). Two judges with
+    # one id would let one judge's ballot stand in for the other's, so the judges are not called.
+    ids = [getattr(j, "judge_id", None) for j in judges]
+    if len(set(ids)) != len(ids) or any(not isinstance(i, str) or not i for i in ids):
+        return "duplicate_judge_id"
+    selection = heterogeneity_shortfall(judges, policy)
+    # A floor no round can meet: deny before any judge (or its vendor) sees the call.
+    unmeetable = unmeetable_floor(judges, policy)
     if selection is not None:
-        return result(False, f"judge_set_not_heterogeneous:{selection}", counted=False)
+        return f"judge_set_not_heterogeneous:{selection}"
     if unmeetable is not None:
-        return result(False, unmeetable, counted=False)
-    if reused:
-        return result(False, "cloud_judge_reused_agent_session", counted=False)
+        return unmeetable
+    # The named agent credential. A match denies before any judge is called, so the key is not
+    # handed to a judge function. A placeholder ``agent_session`` does not count as this.
+    if secrets:
+        from .judges.llm import presents_configured_secret
+        if any(presents_configured_secret(j, secrets) for j in judges):
+            return "cloud_judge_reused_agent_session"
+    return None
+
+
+def _tally(judges: Sequence[Judge], ballots: list[Ballot], responding: list[Ballot], policy: QuorumPolicy,
+           k_floor: int, agent_session: str | None, agent_makers: frozenset[str]) -> tuple[bool, str, bool]:
+    """``(passed, reason, counted)``: ``counted`` is False for a deny that does not count the votes."""
     if any(getattr(j, "is_cloud", lambda: False)() for j in judges) and not agent_session:
-        return result(False, "cloud_judge_session_required")
+        return False, "cloud_judge_session_required", True
     cloud_error = next((b.error for b in ballots if (b.error or "").startswith("cloud_judge_")), None)
     if cloud_error is not None:
-        return result(False, cloud_error)
+        return False, cloud_error, True
     # Availability floor K (min_responding): below it, deny WITHOUT counting.
     if len(responding) < k_floor:
-        return result(False, f"insufficient_responses:{len(responding)}<{k_floor}", counted=False)
+        return False, f"insufficient_responses:{len(responding)}<{k_floor}", False
     # Ballots are paired with judges by position (_collect keeps the order), not by the id a ballot reports.
     pairs = list(zip(judges, ballots))
     if policy.heterogeneity_scope == "responding":
         short = heterogeneity_shortfall([j for j, b in pairs if b.responded], policy)
         if short:
-            return result(False, f"responding_not_heterogeneous:{short}", counted=False)
+            return False, f"responding_not_heterogeneous:{short}", False
+    return _vote(pairs, responding, policy, agent_makers)
+
+
+def _vote(pairs: list, responding: list[Ballot], policy: QuorumPolicy,
+          agent_makers: frozenset[str]) -> tuple[bool, str, bool]:
+    """``(passed, reason, True)`` from the responding ballots: providers, yes votes, and the local and maker
+    floors. The votes are always counted here."""
     providers = {unicodedata.normalize("NFKC", str(b.provider)).strip().casefold() for b in responding}
     if len(providers) < policy.min_distinct_providers:
-        return result(False, f"insufficient_distinct_providers:{len(providers)}<{policy.min_distinct_providers}")
+        return False, f"insufficient_distinct_providers:{len(providers)}<{policy.min_distinct_providers}", True
     yes = sum(1 for b in responding if b.vote == "yes")
     if yes < policy.required_yes:
-        return result(False, f"insufficient_yes:{yes}<{policy.required_yes}")
-    if policy.require_local_yes:
-        if not any(b.vote == "yes" and _local(j) for j, b in pairs):
-            return result(False, "local_judge_required")
+        return False, f"insufficient_yes:{yes}<{policy.required_yes}", True
+    if policy.require_local_yes and not any(b.vote == "yes" and _local(j) for j, b in pairs):
+        return False, "local_judge_required", True
     if policy.require_other_maker and not any(b.vote == "yes" and other_maker(j, agent_makers) for j, b in pairs):
-        return result(False, "other_maker_yes_required")
-    return result(True, "quorum_pass")
+        return False, "other_maker_yes_required", True
+    return True, "quorum_pass", True
 
 
 # The class of a ballot's error, for the ledger (0.8.0): a fixed set, never the error text, which can quote an

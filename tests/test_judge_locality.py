@@ -80,8 +80,11 @@ class RequireLocalYesNeedsALocalJudge(unittest.TestCase):
             key = generate_private_key()
             env = sign_constitution("c", [{"id": "t", "allow_only_tools": ["search"]}], key,
                                     {"search": {"irreversible": False, "data_class_floor": "public"}})
+            ledger = Ledger(Path(tmp, "ledger"), key)
+            public = key.public_key()
+            constitution = verify_signed(env, key.public_key())
             with self.assertRaisesRegex(QuorumConfigError, "require_local_yes_without_local_judge"):
-                TwoKey(Ledger(Path(tmp, "ledger"), key), key.public_key(), verify_signed(env, key.public_key()), js,
+                TwoKey(ledger, public, constitution, js,
                        private_key=key, quorum=p, allow_test_doubles=True, monitored_agent=TEST_AGENT)
         with self.assertRaisesRegex(JudgeConfigError, "require_local_yes_without_local_judge"):
             load_config({"judges": [{"id": "x", "type": "openai_compatible", "base_url": "https://api.x.ai/v1",
@@ -113,9 +116,11 @@ class OllamaCloudModels(unittest.TestCase):
 
     def test_cloud_model_does_not_meet_high_assurance(self):
         o = OllamaJudge("o", "ollama", "gpt-oss:120b-cloud", base_url="http://127.0.0.1:11434")
+        judges = [o, FixedJudge("b", "yes", provider="openai", maker="openai")]
+        quorum = QuorumPolicy.high_assurance()
         with self.assertRaisesRegex(QuorumConfigError, "insufficient_local_judges|require_local_yes_without_local_judge"):
-            check_judge_set([o, FixedJudge("b", "yes", provider="openai", maker="openai")],
-                            QuorumPolicy.high_assurance())
+            check_judge_set(judges,
+                            quorum)
 
 
 if __name__ == "__main__":

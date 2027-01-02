@@ -96,80 +96,123 @@ class PolicyVM:
         steps = 0
         try:
             stack: list[Any] = []
-
-            def pop() -> Any:
-                if not stack:
-                    raise VMFault("stack underflow")
-                return stack.pop()
-
             for instr in self.bytecode:
                 steps += 1
                 if steps > self.max_steps:
                     return VMResult(False, "resource_limit", steps, "vm")
                 op, *args = instr
-                if op == Op.PUSH:
-                    stack.append(args[0])
-                elif op == Op.LOAD:
-                    if args[0] not in LOADABLE_FIELDS:
-                        raise VMFault("LOAD of a name that is not a built-in field")
-                    stack.append(action.field_value(args[0]))
-                elif op == Op.LOAD_FIELD:
-                    fields = getattr(action, "fields", None)
-                    if not isinstance(fields, Mapping) or args[0] not in fields:
-                        raise VMFault("LOAD_FIELD of a field with no derived value")
-                    stack.append(fields[args[0]])
-                elif op in (Op.EQ, Op.NEQ):
-                    b, a = pop(), pop()
-                    stack.append((a == b) if op == Op.EQ else (a != b))
-                elif op in (Op.LT, Op.LTE, Op.GT, Op.GTE):
-                    b, a = _num(pop()), _num(pop())
-                    stack.append({Op.LT: a < b, Op.LTE: a <= b, Op.GT: a > b, Op.GTE: a >= b}[op])
-                elif op in (Op.AND, Op.OR):
-                    b, a = pop(), pop()
-                    if not isinstance(a, bool) or not isinstance(b, bool):
-                        raise VMFault("AND/OR on non-boolean")
-                    stack.append((a and b) if op == Op.AND else (a or b))
-                elif op == Op.NOT:
-                    a = pop()
-                    if not isinstance(a, bool):
-                        raise VMFault("NOT on non-boolean")
-                    stack.append(not a)
-                elif op == Op.IN:
-                    hay, needle = pop(), pop()
-                    if not isinstance(hay, (list, tuple)):
-                        raise VMFault("IN haystack is not a list")
-                    # A tuple needle is only data_class's parts (Action.field_value): any part matches.
-                    stack.append(any(n in hay for n in needle) if isinstance(needle, tuple) else needle in hay)
-                elif op == Op.UNDER:
-                    folder, path = pop(), pop()
-                    stack.append(_under(path, folder))
-                elif op == Op.CONTAINS:
-                    needle, hay = pop(), pop()
-                    if not isinstance(hay, (list, tuple, str)):
-                        raise VMFault("CONTAINS haystack is not a list/str")
-                    stack.append(needle in hay)
-                elif op == Op.ASSERT:
-                    v = pop()
-                    if not isinstance(v, bool):
-                        raise VMFault("ASSERT on non-boolean")
-                    if not v:
-                        label = str(args[0]) if args else "assert"
-                        return VMResult(False, f"rule_denied:{label}", steps, label)
-                elif op == Op.FAIL:
-                    label = str(args[0]) if args else "fail"
-                    return VMResult(False, f"rule_denied:{label}", steps, label)
-                elif op == Op.PASS:
-                    return VMResult(True, "pass", steps, None)
-                elif op == Op.HALT:
+                outcome = _execute(op, args, stack, action)
+                if outcome is _HALT:
                     break
-                else:
-                    raise VMFault(f"unknown opcode {op!r}")
+                if outcome is not None:
+                    allowed, reason, label = outcome
+                    return VMResult(allowed, reason, steps, label)
             # Fell off the end or HALT without PASS: fail closed.
             return VMResult(False, "no_pass", steps, "vm")
         except VMFault as e:
             return VMResult(False, f"vm_fault:{exception_ledger_error(e)}", steps, "vm")
         except Exception as e:  # defensive: any interpreter bug is a deny
             return VMResult(False, f"vm_fault:{exception_ledger_error(e)}", steps, "vm")
+
+
+_HALT = object()
+
+
+def _pop(stack: list) -> Any:
+    if not stack:
+        raise VMFault("stack underflow")
+    return stack.pop()
+
+
+def _execute(op: Any, args: list, stack: list, action: Action) -> Any:
+    """Run one instruction. Returns None to go on, ``_HALT`` to stop, or ``(allowed, reason, label)`` to end."""
+    if _load(op, args, stack, action) or _compare(op, stack) or _logic(op, stack) or _membership(op, stack):
+        return None
+    return _control(op, args, stack)
+
+
+def _load(op: Any, args: list, stack: list, action: Action) -> bool:
+    if op == Op.PUSH:
+        stack.append(args[0])
+    elif op == Op.LOAD:
+        if args[0] not in LOADABLE_FIELDS:
+            raise VMFault("LOAD of a name that is not a built-in field")
+        stack.append(action.field_value(args[0]))
+    elif op == Op.LOAD_FIELD:
+        fields = getattr(action, "fields", None)
+        if not isinstance(fields, Mapping) or args[0] not in fields:
+            raise VMFault("LOAD_FIELD of a field with no derived value")
+        stack.append(fields[args[0]])
+    else:
+        return False
+    return True
+
+
+def _compare(op: Any, stack: list) -> bool:
+    if op in (Op.EQ, Op.NEQ):
+        b, a = _pop(stack), _pop(stack)
+        stack.append((a == b) if op == Op.EQ else (a != b))
+    elif op in (Op.LT, Op.LTE, Op.GT, Op.GTE):
+        b, a = _num(_pop(stack)), _num(_pop(stack))
+        stack.append({Op.LT: a < b, Op.LTE: a <= b, Op.GT: a > b, Op.GTE: a >= b}[op])
+    else:
+        return False
+    return True
+
+
+def _logic(op: Any, stack: list) -> bool:
+    if op in (Op.AND, Op.OR):
+        b, a = _pop(stack), _pop(stack)
+        if not isinstance(a, bool) or not isinstance(b, bool):
+            raise VMFault("AND/OR on non-boolean")
+        stack.append((a and b) if op == Op.AND else (a or b))
+    elif op == Op.NOT:
+        a = _pop(stack)
+        if not isinstance(a, bool):
+            raise VMFault("NOT on non-boolean")
+        stack.append(not a)
+    else:
+        return False
+    return True
+
+
+def _membership(op: Any, stack: list) -> bool:
+    if op == Op.IN:
+        hay, needle = _pop(stack), _pop(stack)
+        if not isinstance(hay, (list, tuple)):
+            raise VMFault("IN haystack is not a list")
+        # A tuple needle is only data_class's parts (Action.field_value): any part matches.
+        stack.append(any(n in hay for n in needle) if isinstance(needle, tuple) else needle in hay)
+    elif op == Op.UNDER:
+        folder, path = _pop(stack), _pop(stack)
+        stack.append(_under(path, folder))
+    elif op == Op.CONTAINS:
+        needle, hay = _pop(stack), _pop(stack)
+        if not isinstance(hay, (list, tuple, str)):
+            raise VMFault("CONTAINS haystack is not a list/str")
+        stack.append(needle in hay)
+    else:
+        return False
+    return True
+
+
+def _control(op: Any, args: list, stack: list) -> Any:
+    if op == Op.ASSERT:
+        v = _pop(stack)
+        if not isinstance(v, bool):
+            raise VMFault("ASSERT on non-boolean")
+        if v:
+            return None
+        label = str(args[0]) if args else "assert"
+        return False, f"rule_denied:{label}", label
+    if op == Op.FAIL:
+        label = str(args[0]) if args else "fail"
+        return False, f"rule_denied:{label}", label
+    if op == Op.PASS:
+        return True, "pass", None
+    if op == Op.HALT:
+        return _HALT
+    raise VMFault(f"unknown opcode {op!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +244,72 @@ def _str_list(v: Any, where: str, *, allow_empty: bool = False) -> list[str]:
     return sorted(set(out))
 
 
+def _rule_type_and_id(rule: Any, where: str) -> tuple[str, str]:
+    """A rule's one type, and its id (given, or made from its place and type)."""
+    if not isinstance(rule, Mapping):
+        raise ConstitutionError(f"{where}: expected a mapping")
+    keys = set(rule)
+    types = keys & set(RULE_TYPES)
+    extra = keys - set(RULE_TYPES) - set(RULE_META_KEYS)
+    if extra:
+        raise ConstitutionError(f"{where}: unknown key(s) {sorted(extra)}; allowed {list(RULE_TYPES)}")
+    if len(types) != 1:
+        raise ConstitutionError(f"{where}: exactly one rule type required, got {sorted(types)}")
+    rtype = types.pop()
+    rid = rule.get("id", f"{where}:{rtype}")
+    if not isinstance(rid, str) or not rid.strip():
+        raise ConstitutionError(f"{where}: id must be a non-empty string")
+    return rtype, rid
+
+
+def _rule_value(rtype: str, body: Any, where: str, fields: Mapping | None) -> Any:
+    """The canonical body of one rule of type ``rtype``."""
+    if rtype == "allow_only_tools":
+        return _str_list(body, f"{where}.allow_only_tools")
+    if rtype == "deny_counterparties":
+        val = _str_list(body, f"{where}.deny_counterparties")
+        if any(item.startswith("@") for item in val):
+            # A block list is exact. A domain entry here would read as a party named "@x" and block nothing.
+            raise ConstitutionError(f"{where}.deny_counterparties: @domain entries are only for a tool "
+                                    "spec's allow list; list each blocked party")
+        return val
+    if rtype == "deny_if_irreversible_over":
+        return _nonneg_number(body, f"{where}.deny_if_irreversible_over")
+    if rtype == "deny_if_fields":
+        try:
+            return validate_condition(body, fields or {}, f"{where}.deny_if_fields")
+        except FieldError as e:
+            raise ConstitutionError(str(e)) from None
+    return _deny_if_value(body, where)
+
+
+def _deny_if_value(body: Any, where: str) -> dict:
+    """The canonical body of a ``deny_if`` rule."""
+    if not isinstance(body, Mapping) or not body:
+        raise ConstitutionError(f"{where}.deny_if: expected a non-empty mapping")
+    bad = set(body) - set(DENY_IF_KEYS)
+    if bad:
+        raise ConstitutionError(f"{where}.deny_if: unknown key(s) {sorted(bad)}; allowed {list(DENY_IF_KEYS)}")
+    val: dict = {}
+    if "tool" in body:
+        if not isinstance(body["tool"], str) or not body["tool"].strip():
+            raise ConstitutionError(f"{where}.deny_if.tool: expected non-empty string")
+        val["tool"] = canon_str(body["tool"], "tool")
+    if "amount_usd_gt" in body:
+        val["amount_usd_gt"] = _nonneg_number(body["amount_usd_gt"], f"{where}.deny_if.amount_usd_gt")
+    if "data_class_in" in body:
+        dcs = _str_list(body["data_class_in"], f"{where}.deny_if.data_class_in")
+        badc = [d for d in dcs if d not in DATA_CLASSES]
+        if badc:
+            raise ConstitutionError(f"{where}.deny_if.data_class_in: unknown class(es) {badc}")
+        val["data_class_in"] = dcs
+    if "irreversible" in body:
+        if not isinstance(body["irreversible"], bool):
+            raise ConstitutionError(f"{where}.deny_if.irreversible: expected boolean")
+        val["irreversible"] = body["irreversible"]
+    return val
+
+
 def validate_rules(rules: Any, *, require_allow_list: bool = True, fields: Mapping | None = None) -> list[dict]:
     """Validate and canonicalize a hard-rule list. Raises ConstitutionError.
 
@@ -215,62 +324,11 @@ def validate_rules(rules: Any, *, require_allow_list: bool = True, fields: Mappi
     seen_ids: set[str] = set()
     for i, rule in enumerate(rules):
         where = f"rule[{i}]"
-        if not isinstance(rule, Mapping):
-            raise ConstitutionError(f"{where}: expected a mapping")
-        keys = set(rule)
-        types = keys & set(RULE_TYPES)
-        extra = keys - set(RULE_TYPES) - set(RULE_META_KEYS)
-        if extra:
-            raise ConstitutionError(f"{where}: unknown key(s) {sorted(extra)}; allowed {list(RULE_TYPES)}")
-        if len(types) != 1:
-            raise ConstitutionError(f"{where}: exactly one rule type required, got {sorted(types)}")
-        rtype = types.pop()
-        rid = rule.get("id", f"{where}:{rtype}")
-        if not isinstance(rid, str) or not rid.strip():
-            raise ConstitutionError(f"{where}: id must be a non-empty string")
+        rtype, rid = _rule_type_and_id(rule, where)
         if rid in seen_ids:
             raise ConstitutionError(f"{where}: duplicate id {rid!r}")
         seen_ids.add(rid)
-        body = rule[rtype]
-        if rtype == "allow_only_tools":
-            val: Any = _str_list(body, f"{where}.allow_only_tools")
-        elif rtype == "deny_counterparties":
-            val = _str_list(body, f"{where}.deny_counterparties")
-            if any(item.startswith("@") for item in val):
-                # A block list is exact. A domain entry here would read as a party named "@x" and block nothing.
-                raise ConstitutionError(f"{where}.deny_counterparties: @domain entries are only for a tool "
-                                        "spec's allow list; list each blocked party")
-        elif rtype == "deny_if_irreversible_over":
-            val = _nonneg_number(body, f"{where}.deny_if_irreversible_over")
-        elif rtype == "deny_if_fields":
-            try:
-                val = validate_condition(body, fields or {}, f"{where}.deny_if_fields")
-            except FieldError as e:
-                raise ConstitutionError(str(e)) from None
-        else:  # deny_if
-            if not isinstance(body, Mapping) or not body:
-                raise ConstitutionError(f"{where}.deny_if: expected a non-empty mapping")
-            bad = set(body) - set(DENY_IF_KEYS)
-            if bad:
-                raise ConstitutionError(f"{where}.deny_if: unknown key(s) {sorted(bad)}; allowed {list(DENY_IF_KEYS)}")
-            val = {}
-            if "tool" in body:
-                if not isinstance(body["tool"], str) or not body["tool"].strip():
-                    raise ConstitutionError(f"{where}.deny_if.tool: expected non-empty string")
-                val["tool"] = canon_str(body["tool"], "tool")
-            if "amount_usd_gt" in body:
-                val["amount_usd_gt"] = _nonneg_number(body["amount_usd_gt"], f"{where}.deny_if.amount_usd_gt")
-            if "data_class_in" in body:
-                dcs = _str_list(body["data_class_in"], f"{where}.deny_if.data_class_in")
-                badc = [d for d in dcs if d not in DATA_CLASSES]
-                if badc:
-                    raise ConstitutionError(f"{where}.deny_if.data_class_in: unknown class(es) {badc}")
-                val["data_class_in"] = dcs
-            if "irreversible" in body:
-                if not isinstance(body["irreversible"], bool):
-                    raise ConstitutionError(f"{where}.deny_if.irreversible: expected boolean")
-                val["irreversible"] = body["irreversible"]
-        out.append({"id": rid, rtype: val})
+        out.append({"id": rid, rtype: _rule_value(rtype, rule[rtype], where, fields)})
     if require_allow_list and not any("allow_only_tools" in r for r in out):
         raise ConstitutionError(
             "no allow_only_tools rule: an allow-list is required so unknown tools fail closed "
@@ -306,6 +364,42 @@ def _compile_field_rule(body: Mapping) -> list[tuple]:
     return out
 
 
+def _compile_rule(rule: Mapping) -> list[tuple]:
+    """One canonical rule's bytecode, up to (not including) its ASSERT: true when the rule allows the call."""
+    if "allow_only_tools" in rule:
+        return [(Op.LOAD, "tool"), (Op.PUSH, rule["allow_only_tools"]), (Op.IN,)]
+    if "deny_counterparties" in rule:
+        return [(Op.LOAD, "counterparty"), (Op.PUSH, rule["deny_counterparties"]), (Op.IN,), (Op.NOT,)]
+    if "deny_if_fields" in rule:
+        return _compile_field_rule(rule["deny_if_fields"])
+    if "deny_if_irreversible_over" in rule:
+        # allowed iff (not irreversible) OR (amount <= limit)
+        return [(Op.LOAD, "irreversible"), (Op.NOT,),
+                (Op.LOAD, "amount_usd"), (Op.PUSH, rule["deny_if_irreversible_over"]), (Op.LTE,),
+                (Op.OR,)]
+    return _compile_deny_if(rule["deny_if"])
+
+
+def _compile_deny_if(cond: Mapping) -> list[tuple]:
+    """A deny_if block: allowed iff NOT(every condition holds)."""
+    parts: list[list[tuple]] = []
+    if "tool" in cond:
+        parts.append([(Op.LOAD, "tool"), (Op.PUSH, cond["tool"]), (Op.EQ,)])
+    if "amount_usd_gt" in cond:
+        parts.append([(Op.LOAD, "amount_usd"), (Op.PUSH, cond["amount_usd_gt"]), (Op.GT,)])
+    if "data_class_in" in cond:
+        parts.append([(Op.LOAD, "data_class"), (Op.PUSH, cond["data_class_in"]), (Op.IN,)])
+    if "irreversible" in cond:
+        parts.append([(Op.LOAD, "irreversible"), (Op.PUSH, cond["irreversible"]), (Op.EQ,)])
+    out: list[tuple] = []
+    for j, p in enumerate(parts):
+        out += p
+        if j:
+            out.append((Op.AND,))
+    out.append((Op.NOT,))  # rule passes iff NOT(all conditions)
+    return out
+
+
 def compile_constitution(
     rules: Iterable[Mapping] | list,
     *,
@@ -318,35 +412,8 @@ def compile_constitution(
                            require_allow_list=require_allow_list, fields=fields)
     bc: list[tuple] = []
     for rule in canon:
-        rid = rule["id"]
-        if "allow_only_tools" in rule:
-            bc += [(Op.LOAD, "tool"), (Op.PUSH, rule["allow_only_tools"]), (Op.IN,)]
-        elif "deny_counterparties" in rule:
-            bc += [(Op.LOAD, "counterparty"), (Op.PUSH, rule["deny_counterparties"]), (Op.IN,), (Op.NOT,)]
-        elif "deny_if_fields" in rule:
-            bc += _compile_field_rule(rule["deny_if_fields"])
-        elif "deny_if_irreversible_over" in rule:
-            # allowed iff (not irreversible) OR (amount <= limit)
-            bc += [(Op.LOAD, "irreversible"), (Op.NOT,),
-                   (Op.LOAD, "amount_usd"), (Op.PUSH, rule["deny_if_irreversible_over"]), (Op.LTE,),
-                   (Op.OR,)]
-        else:
-            cond = rule["deny_if"]
-            parts: list[list[tuple]] = []
-            if "tool" in cond:
-                parts.append([(Op.LOAD, "tool"), (Op.PUSH, cond["tool"]), (Op.EQ,)])
-            if "amount_usd_gt" in cond:
-                parts.append([(Op.LOAD, "amount_usd"), (Op.PUSH, cond["amount_usd_gt"]), (Op.GT,)])
-            if "data_class_in" in cond:
-                parts.append([(Op.LOAD, "data_class"), (Op.PUSH, cond["data_class_in"]), (Op.IN,)])
-            if "irreversible" in cond:
-                parts.append([(Op.LOAD, "irreversible"), (Op.PUSH, cond["irreversible"]), (Op.EQ,)])
-            for j, p in enumerate(parts):
-                bc += p
-                if j:
-                    bc.append((Op.AND,))
-            bc.append((Op.NOT,))  # rule passes iff NOT(all conditions)
-        bc.append((Op.ASSERT, rid))
+        bc += _compile_rule(rule)
+        bc.append((Op.ASSERT, rule["id"]))
     bc.append((Op.PASS,))
     if len(bc) > max_steps:
         raise ConstitutionError(

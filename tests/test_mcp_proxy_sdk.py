@@ -223,8 +223,9 @@ class ThroughTheSdk(unittest.TestCase):
         self.assertIn("two-key: WARNING: mcp-proxy: pay_vendor: vendor (a counterparty) has no description", err)
 
     def test_a_duplicate_upstream_tool_refuses_to_start(self):
+        proxy_cfg = proxy_config(self.tmp, self.digest, variant="dupe")
         with self.assertRaisesRegex(ProxyConfigError, "upstream_duplicate_tool"):
-            self.start(proxy_config(self.tmp, self.digest, variant="dupe"))
+            self.start(proxy_cfg)
 
     def test_an_upstream_that_does_not_start(self):
         cfg = proxy_config(self.tmp, self.digest, upstream={"command": [sys.executable, "-c", "pass"]})

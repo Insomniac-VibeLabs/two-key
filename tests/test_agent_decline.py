@@ -79,9 +79,6 @@ class AuthorizeDecline(unittest.TestCase):
                          monitored_agent=TEST_AGENT)
         self.agent = MonitoredAgent("grok", "xai", "grok", "https://api.x.ai/v1", "cloud", kind="openai_compatible")
 
-    def kinds(self):
-        return [e.kind for e in self.tk.ledger.entries]
-
     def test_decline_is_a_ledgered_deny_with_no_path_and_no_token(self):
         before = len(self.tk.ledger.entries)
         d = self.tk.authorize_from_agent(self.agent, json.dumps(SCHEMA_DECLINE))

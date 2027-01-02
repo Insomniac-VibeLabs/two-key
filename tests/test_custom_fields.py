@@ -455,8 +455,9 @@ class A6AnnotationsInert(Harness, unittest.TestCase):
     def test_editing_an_annotation_breaks_the_signature(self):
         env = copy.deepcopy(self.env)
         env["signed"]["fields"]["environment"]["description"] = "Edited."
+        public = self.key.public_key()
         with self.assertRaises(ConstitutionSignatureError):
-            verify_signed(env, self.key.public_key())
+            verify_signed(env, public)
 
 
 class A7Unicode(Harness, unittest.TestCase):
@@ -567,19 +568,23 @@ class A9EnvelopeFormat(unittest.TestCase):
     def test_v2_refuses_unknown_signed_keys(self):
         env = sign_constitution("p", self.plain_rules, self.key, self.plain_specs, envelope_format="v2")
         env = self._resign(env, dict(env["signed"], extra=1))
+        public = self.key.public_key()
         with self.assertRaises(ConstitutionError):
-            verify_signed(env, self.key.public_key())
+            verify_signed(env, public)
 
     def test_v1_refuses_fields(self):
         env = sign_constitution("p", RULES, self.key, SPECS, fields=FIELDS)
         env = self._resign(dict(env, format=FORMAT_V1), env["signed"])
+        public = self.key.public_key()
         with self.assertRaises(ConstitutionError):
-            verify_signed(env, self.key.public_key())
+            verify_signed(env, public)
 
     def test_unknown_format_refused(self):
         env = sign_constitution("p", self.plain_rules, self.key, self.plain_specs)
+        env2 = dict(env, format="two-key-constitution-v4")
+        public = self.key.public_key()
         with self.assertRaises(ConstitutionSignatureError):
-            verify_signed(dict(env, format="two-key-constitution-v4"), self.key.public_key())
+            verify_signed(env2, public)
 
     def test_cli_and_loaders(self):
         from two_key.cli import main
@@ -627,8 +632,9 @@ class A10Limits(unittest.TestCase):
     def assert_limit(self, make, at, over):
         """``make(value)`` returns the keyword arguments for ``_sign``: ``at`` signs, ``over`` is refused."""
         self._sign(**make(at))
+        kwargs = make(over)
         with self.assertRaises(ConstitutionError):
-            self._sign(**make(over))
+            self._sign(**kwargs)
 
     def test_field_count(self):
         def make(n):

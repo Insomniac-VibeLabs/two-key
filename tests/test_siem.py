@@ -610,9 +610,11 @@ class Plaintext(Fixture):
     # sink, so they do not look at the machine.
     @mock.patch("two_key.writable.runtime_targets", return_value=[])
     def test_high_assurance_refuses_plaintext(self, _):
+        quorum = QuorumPolicy.high_assurance(required_yes=2, timeout_seconds=10)
+        siem_config = SiemConfig(sinks=(self.plain(),))
         with self.assertRaisesRegex(TwoKeyConfigError, "siem_plaintext_refused"):
-            self.start(judges=HIGH, quorum=QuorumPolicy.high_assurance(required_yes=2, timeout_seconds=10),
-                       siem_config=SiemConfig(sinks=(self.plain(),)))
+            self.start(judges=HIGH, quorum=quorum,
+                       siem_config=siem_config)
 
     @mock.patch("two_key.writable.runtime_targets", return_value=[])
     def test_high_assurance_takes_an_encrypted_sink(self, _):
@@ -632,14 +634,17 @@ class Config(unittest.TestCase):
             SiemConfig(sinks=())
 
     def test_two_sinks_may_not_share_a_label(self):
+        sinks = (ListSink(), ListSink())
         with self.assertRaisesRegex(SiemConfigError, "same label"):
-            SiemConfig(sinks=(ListSink(), ListSink()))
+            SiemConfig(sinks=sinks)
 
     def test_an_unknown_schema_or_replay_is_refused(self):
+        sinks = (ListSink(),)
         with self.assertRaisesRegex(SiemConfigError, "siem.schema"):
-            SiemConfig(sinks=(ListSink(),), schema="splunk")
+            SiemConfig(sinks=sinks, schema="splunk")
+        sinks = (ListSink(),)
         with self.assertRaisesRegex(SiemConfigError, "siem.replay_from"):
-            SiemConfig(sinks=(ListSink(),), replay_from="yesterday")
+            SiemConfig(sinks=sinks, replay_from="yesterday")
 
     def test_the_record_names_where_the_copy_goes(self):
         record = SiemConfig(sinks=(ListSink(),), schema="ecs").record()

@@ -32,7 +32,7 @@ PATCHES = {
         "file": "quorum.py",
         "edits": [("    if len(responding) < k_floor:\n", "    if False:\n"),
                   ("    yes = sum(1 for b in responding if b.vote == \"yes\")\n    if yes < policy.required_yes:",
-                   "    yes = sum(1 for b in responding if b.vote == \"yes\") + abstain\n"
+                   "    yes = sum(1 for b in responding if b.vote == \"yes\") + len(pairs) - len(responding)\n"
                    "    if yes < policy.required_yes:")],
         "what": "a judge that is down or returns a malformed ballot counts as a yes",
     },
@@ -74,8 +74,8 @@ PATCHES = {
     },
     "history_digest_unbound": {
         "file": "core.py",
-        "edits": [("                    history_digest = judge_history.digest(summary)",
-                   "                    history_digest = judge_history.digest({**summary, \"planted\": True})")],
+        "edits": [("        history_digest = judge_history.digest(summary)",
+                   "        history_digest = judge_history.digest({**summary, \"planted\": True})")],
         "what": "the ledgered history digest no longer matches the summary the judges were sent (0.8.0, #1)",
     },
     "gateway_skips_argument_hash": {

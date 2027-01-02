@@ -86,8 +86,11 @@ class SiemConfigError(ValueError):
     """Two-Key refuses to start with this SIEM configuration."""
 
 
+_DIGEST_PREFIX = "sha256:"
+
+
 def _digest(data: bytes) -> str:
-    return "sha256:" + hashlib.sha256(data).hexdigest()
+    return _DIGEST_PREFIX + hashlib.sha256(data).hexdigest()
 
 
 def text_record(value: Any, name: str) -> dict:
@@ -127,19 +130,24 @@ def _size_keys(body: Mapping[str, Any], excluded: frozenset) -> dict:
     for key, value in body.items():
         if not key.endswith(_SIZE_SUFFIXES) or key in excluded or not isinstance(key, str):
             continue
-        if key.endswith("_size") and isinstance(value, int) and not isinstance(value, bool):
-            out[key] = value
-        elif key.endswith("_digest") and (value is None or _is_digest(value)):
-            out[key] = value
-        elif key.endswith("_omitted") and isinstance(value, bool):
+        if _size_value_ok(key, value):
             out[key] = value
     return out
 
 
+def _size_value_ok(key: str, value: Any) -> bool:
+    """A size is an integer, a digest is a sha256 digest or None, and an omitted flag is a bool."""
+    if key.endswith("_size"):
+        return isinstance(value, int) and not isinstance(value, bool)
+    if key.endswith("_digest"):
+        return value is None or _is_digest(value)
+    return isinstance(value, bool)          # the key ends with "_omitted"
+
+
 def _is_digest(value: Any) -> bool:
-    if not isinstance(value, str) or not value.startswith("sha256:"):
+    if not isinstance(value, str) or not value.startswith(_DIGEST_PREFIX):
         return False
-    rest = value[len("sha256:"):]
+    rest = value[len(_DIGEST_PREFIX):]
     return len(rest) == 64 and all(c in "0123456789abcdef" for c in rest)
 
 
